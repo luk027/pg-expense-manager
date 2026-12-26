@@ -1,5 +1,7 @@
 # PG Expense Manager --- Technology Stack
 
+> **Original plan.** See [TECH_STACK.md](TECH_STACK.md) for what the project uses.
+
 This document lists the technologies selected for the PG Expense Manager
 project.
 

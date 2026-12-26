@@ -13,7 +13,7 @@ import {
   uniqueIndex,
   index,
 } from 'drizzle-orm/pg-core';
-import { relations } from 'drizzle-orm';
+import { relations, sql } from 'drizzle-orm';
 
 // -------------------------------------------------------------
 // ENUMS
@@ -21,9 +21,10 @@ import { relations } from 'drizzle-orm';
 
 export const roomStatusEnum = pgEnum('room_status', ['active', 'closed']);
 export const roomRoleEnum = pgEnum('room_role', ['admin', 'member']);
-export const memberStatusEnum = pgEnum('member_status', ['pending', 'active', 'departed']);
+export const memberStatusEnum = pgEnum('member_status', ['pending', 'active', 'departed', 'archived']);
 export const settlementPrefEnum = pgEnum('settlement_preference', ['monthly', 'immediate']);
 export const settlementStatusEnum = pgEnum('settlement_status', ['draft', 'finalized']);
+export const settlementTypeEnum = pgEnum('settlement_type', ['monthly', 'immediate']);
 export const paymentMethodEnum = pgEnum('payment_method', ['upi', 'cash']);
 export const paymentStatusEnum = pgEnum('payment_status', ['sent', 'confirmed', 'cancelled', 'reversed']);
 export const serviceTypeEnum = pgEnum('service_type', ['water', 'cleaner']);
@@ -37,10 +38,27 @@ export const users = pgTable('users', {
   email: varchar('email', { length: 255 }).notNull().unique(),
   name: varchar('name', { length: 100 }).notNull(),
   avatarUrl: text('avatar_url'),
+  // Null only for accounts created before passwords were stored; registering again sets it.
+  passwordHash: text('password_hash'),
   pushToken: text('push_token'),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
 });
+
+// -------------------------------------------------------------
+// 1b. SESSIONS (only a SHA-256 hash of the token is stored)
+// -------------------------------------------------------------
+export const sessions = pgTable(
+  'sessions',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: uuid('user_id').notNull().references(() => users.id),
+    tokenHash: varchar('token_hash', { length: 64 }).notNull().unique(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [index('sessions_user_idx').on(table.userId)]
+);
 
 // -------------------------------------------------------------
 // 2. ROOMS
@@ -52,8 +70,9 @@ export const rooms = pgTable(
     name: varchar('name', { length: 100 }).notNull(),
     adminId: uuid('admin_id').notNull().references(() => users.id),
     collectorId: uuid('collector_id').references(() => users.id),
+    // Rent when the room was created. Later changes live in rent_history.
     monthlyRentPaise: bigint('monthly_rent_paise', { mode: 'number' }).notNull(),
-    settlementDay: integer('settlement_day').default(28).notNull(),
+    settlementDay: integer('settlement_day').default(31).notNull(),
     notificationsEnabled: boolean('notifications_enabled').default(true).notNull(),
     status: roomStatusEnum('status').default('active').notNull(),
     closedAt: timestamp('closed_at', { withTimezone: true }),
@@ -85,7 +104,29 @@ export const roomMembers = pgTable(
   (table) => [
     index('room_members_room_idx').on(table.roomId, table.status),
     index('room_members_user_idx').on(table.userId, table.status),
+    // A user can be in, or waiting to join, one room at a time.
+    uniqueIndex('room_members_one_open_per_user')
+      .on(table.userId)
+      .where(sql`${table.status} in ('active', 'pending')`),
   ]
+);
+
+// -------------------------------------------------------------
+// 3b. RENT HISTORY
+// -------------------------------------------------------------
+export const rentHistory = pgTable(
+  'rent_history',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    roomId: uuid('room_id').notNull().references(() => rooms.id),
+    previousRentPaise: bigint('previous_rent_paise', { mode: 'number' }).notNull(),
+    newRentPaise: bigint('new_rent_paise', { mode: 'number' }).notNull(),
+    effectivePeriod: varchar('effective_period', { length: 7 }).notNull(), // YYYY-MM
+    reason: varchar('reason', { length: 200 }),
+    changedByUserId: uuid('changed_by_user_id').notNull().references(() => users.id),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [index('rent_history_room_idx').on(table.roomId, table.effectivePeriod)]
 );
 
 // -------------------------------------------------------------
@@ -164,18 +205,27 @@ export const settlements = pgTable(
   {
     id: uuid('id').primaryKey().defaultRandom(),
     roomId: uuid('room_id').notNull().references(() => rooms.id),
+    type: settlementTypeEnum('type').default('monthly').notNull(),
     period: varchar('period', { length: 7 }).notNull(), // YYYY-MM
+    expenseId: uuid('expense_id').references(() => expenses.id), // only for type = immediate
     status: settlementStatusEnum('status').default('draft').notNull(),
     finalizedByUserId: uuid('finalized_by_user_id').references(() => users.id),
     finalizedAt: timestamp('finalized_at', { withTimezone: true }),
     totalRentPaise: bigint('total_rent_paise', { mode: 'number' }).default(0).notNull(),
     totalExpensesPaise: bigint('total_expenses_paise', { mode: 'number' }).default(0).notNull(),
+    totalServicesPaise: bigint('total_services_paise', { mode: 'number' }).default(0).notNull(),
     totalCarriedForwardPaise: bigint('total_carried_forward_paise', { mode: 'number' }).default(0).notNull(),
+    totalAdjustmentsPaise: bigint('total_adjustments_paise', { mode: 'number' }).default(0).notNull(),
+    // Full statement as it was when finalized, so later edits never rewrite it.
+    statement: jsonb('statement'),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [
-    uniqueIndex('settlements_room_period_unique').on(table.roomId, table.period),
+    uniqueIndex('settlements_room_month_unique')
+      .on(table.roomId, table.period)
+      .where(sql`${table.type} = 'monthly'`),
+    uniqueIndex('settlements_expense_unique').on(table.expenseId),
   ]
 );
 
@@ -191,15 +241,40 @@ export const settlementMemberShares = pgTable(
     rentSharePaise: bigint('rent_share_paise', { mode: 'number' }).default(0).notNull(),
     expenseSharePaise: bigint('expense_share_paise', { mode: 'number' }).default(0).notNull(),
     carriedForwardPaise: bigint('carried_forward_paise', { mode: 'number' }).default(0).notNull(),
+    adjustmentPaise: bigint('adjustment_paise', { mode: 'number' }).default(0).notNull(),
+    expensePaidPaise: bigint('expense_paid_paise', { mode: 'number' }).default(0).notNull(),
     totalSharePaise: bigint('total_share_paise', { mode: 'number' }).default(0).notNull(),
     amountPaidPaise: bigint('amount_paid_paise', { mode: 'number' }).default(0).notNull(),
+    // Fixed at finalization: total share minus expenses paid upfront. Negative = credit.
     amountOwedPaise: bigint('amount_owed_paise', { mode: 'number' }).default(0).notNull(),
+    // Set once the unpaid balance has moved into a later settlement.
+    carriedToSettlementId: uuid('carried_to_settlement_id').references(() => settlements.id),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [
     uniqueIndex('settlement_shares_settlement_user_unique').on(table.settlementId, table.userId),
   ]
+);
+
+// -------------------------------------------------------------
+// 8b. SETTLEMENT ADJUSTMENTS (edits to already settled items)
+// -------------------------------------------------------------
+export const settlementAdjustments = pgTable(
+  'settlement_adjustments',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    roomId: uuid('room_id').notNull().references(() => rooms.id),
+    userId: uuid('user_id').notNull().references(() => users.id),
+    amountPaise: bigint('amount_paise', { mode: 'number' }).notNull(), // positive = owes more
+    description: varchar('description', { length: 300 }).notNull(),
+    originalPeriod: varchar('original_period', { length: 7 }).notNull(),
+    settlementPeriod: varchar('settlement_period', { length: 7 }).notNull(),
+    settlementId: uuid('settlement_id').references(() => settlements.id),
+    createdByUserId: uuid('created_by_user_id').notNull().references(() => users.id),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [index('settlement_adjustments_period_idx').on(table.roomId, table.settlementPeriod)]
 );
 
 // -------------------------------------------------------------
@@ -221,7 +296,7 @@ export const payments = pgTable(
     cancelledAt: timestamp('cancelled_at', { withTimezone: true }),
     reversedAt: timestamp('reversed_at', { withTimezone: true }),
     reversalReason: text('reversal_reason'),
-    idempotencyKey: uuid('idempotency_key').notNull().unique(),
+    idempotencyKey: varchar('idempotency_key', { length: 100 }).notNull(),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   },
@@ -229,6 +304,10 @@ export const payments = pgTable(
     index('payments_room_settlement_idx').on(table.roomId, table.settlementId),
     index('payments_payer_idx').on(table.payerUserId),
     index('payments_status_idx').on(table.status),
+    uniqueIndex('payments_room_idempotency_unique').on(table.roomId, table.idempotencyKey),
+    uniqueIndex('payments_one_pending_per_share')
+      .on(table.settlementId, table.payerUserId)
+      .where(sql`${table.status} = 'sent'`),
   ]
 );
 
@@ -240,7 +319,8 @@ export const landlordPayments = pgTable(
   {
     id: uuid('id').primaryKey().defaultRandom(),
     roomId: uuid('room_id').notNull().references(() => rooms.id),
-    settlementId: uuid('settlement_id').notNull().references(() => settlements.id),
+    settlementId: uuid('settlement_id').references(() => settlements.id),
+    period: varchar('period', { length: 7 }), // rent month (YYYY-MM)
     paidByUserId: uuid('paid_by_user_id').notNull().references(() => users.id),
     amountPaise: bigint('amount_paise', { mode: 'number' }).notNull(),
     method: paymentMethodEnum('method').notNull(),
@@ -249,6 +329,7 @@ export const landlordPayments = pgTable(
   },
   (table) => [
     index('landlord_payments_room_idx').on(table.roomId, table.settlementId),
+    index('landlord_payments_period_idx').on(table.roomId, table.period),
   ]
 );
 
@@ -265,13 +346,16 @@ export const waterDeliveries = pgTable(
     pricePaise: bigint('price_paise', { mode: 'number' }).notNull(),
     recordedByUserId: uuid('recorded_by_user_id').notNull().references(() => users.id),
     expensePeriod: varchar('expense_period', { length: 7 }).notNull(), // YYYY-MM
-    idempotencyKey: uuid('idempotency_key').notNull().unique(),
+    settlementPeriod: varchar('settlement_period', { length: 7 }),
+    settlementId: uuid('settlement_id').references(() => settlements.id),
+    idempotencyKey: varchar('idempotency_key', { length: 100 }).notNull(),
     deletedAt: timestamp('deleted_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [
     index('water_deliveries_room_period_idx').on(table.roomId, table.expensePeriod),
     index('water_deliveries_date_idx').on(table.roomId, table.deliveryDate),
+    uniqueIndex('water_deliveries_room_idempotency_unique').on(table.roomId, table.idempotencyKey),
   ]
 );
 
@@ -334,6 +418,26 @@ export const activityLog = pgTable(
     index('activity_log_room_idx').on(table.roomId, table.createdAt),
     index('activity_log_entity_idx').on(table.entityType, table.entityId),
   ]
+);
+
+// -------------------------------------------------------------
+// 15. NOTIFICATIONS (one row per recipient)
+// -------------------------------------------------------------
+export const notifications = pgTable(
+  'notifications',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    roomId: uuid('room_id').notNull().references(() => rooms.id),
+    recipientUserId: uuid('recipient_user_id').notNull().references(() => users.id),
+    senderUserId: uuid('sender_user_id').references(() => users.id),
+    eventType: varchar('event_type', { length: 50 }).notNull(),
+    title: varchar('title', { length: 200 }).notNull(),
+    body: text('body').notNull(),
+    url: varchar('url', { length: 300 }).notNull(),
+    readAt: timestamp('read_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [index('notifications_recipient_idx').on(table.recipientUserId, table.roomId, table.createdAt)]
 );
 
 // -------------------------------------------------------------

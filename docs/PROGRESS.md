@@ -1,52 +1,25 @@
-# PG Expense Manager — Progress Tracker
+# Progress
 
-## Overall Status: 🚀 ALL PHASES COMPLETE — READY FOR RELEASE
+**Status:** version 2.0 is on the branch `refactor/split-api-mobile`. The API and app are not deployed yet.
 
----
-
-| # | Phase | Status |
-|---|---|---|
-| 0 | Project Planning & Documentation | ✅ APPROVED |
-| 1 | Monorepo Setup & Dev Environment | ✅ APPROVED |
-| 2 | Database Schema & Migrations | ✅ APPROVED |
-| 3 | Authentication (Backend + Frontend) | ✅ APPROVED |
-| 4 | Base UI Component Library | ✅ APPROVED |
-| 5 | Room Management (Backend) | ✅ APPROVED |
-| 6 | Room Management (Frontend) | ✅ APPROVED |
-| 7 | Expense Management (Backend) | ✅ APPROVED |
-| 8 | Expense Management (Frontend) | ✅ APPROVED |
-| 9 | Settlement Engine (Core Logic + Tests) | ✅ APPROVED |
-| 10 | Settlement Engine (API) | ✅ APPROVED |
-| 11 | Settlement (Frontend) | ✅ APPROVED |
-| 12 | Payment Management (Backend + Frontend) | ✅ APPROVED |
-| 13 | Water Delivery & Services (Backend + Frontend) | ✅ APPROVED |
-| 14 | Shared Expense Calendar | ✅ APPROVED |
-| 15 | Home Dashboard | ✅ APPROVED |
-| 16 | Notifications (Push) | ✅ APPROVED |
-| 17 | Reports & Comparison | ✅ APPROVED |
-| 18 | Activity History | ✅ APPROVED |
-| 19 | Room Settings & Admin Features | ✅ APPROVED |
-| 20 | Polish, Edge Cases & Final Testing | ✅ APPROVED |
-| 21 | Deployment & Release | 📱 READY FOR RELEASE & FINAL APPROVAL |
-
----
-
-## Status Legend
-
-| Symbol | Meaning |
+| Area | State |
 |---|---|
-| 🔲 | NOT STARTED |
-| 🔄 | IN PROGRESS |
-| 📱 | READY FOR DEVICE TESTING |
-| ⏳ | AWAITING APPROVAL |
-| ✅ | APPROVED |
-| 🔧 | NEEDS REVISION |
+| Sign-in, rooms, invites, roles | Done, tested |
+| Expenses, categories, water, cleaning | Done, tested |
+| Settlements, corrections, carry-forward, separate settlements | Done, tested |
+| Payments, pay back, landlord payments | Done, tested |
+| Reports, activity, notification list | Done, tested |
+| App screens in light and dark | Done, checked in a browser at phone size |
+| Push notifications, native pickers, vibration, secure storage | Written, **needs a check on a real phone** |
+| Neon database | Migrated on 2026-12-26 |
+| API and app release | **To do**, see [DEPLOYMENT.md](DEPLOYMENT.md) |
 
----
+An earlier version of this page said all phases were complete. The 1.0 API kept everything except names and emails in memory, so data was lost on every restart. See the [changelog](CHANGELOG.md).
 
-## Phase History
+## Ideas for later
 
-### Phase 0 — Project Planning & Documentation
-- **Started:** 2026-11-20
-- **Status:** ⏳ AWAITING APPROVAL
-- **Notes:** Complete documentation created. Awaiting stakeholder review of design decisions and development roadmap.
+- Password reset by email
+- Limit on repeated sign-in attempts
+- GitHub Actions checks for each app
+- Error reporting such as Sentry
+- Automated app tests

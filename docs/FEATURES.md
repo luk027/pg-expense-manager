@@ -3,7 +3,7 @@
 ## 1. Authentication & Onboarding
 
 ### 1.1 Registration
-- Email + password registration via Better Auth
+- Email + password registration (password of at least 8 characters)
 - Name is required
 - Email verification (future enhancement)
 
@@ -15,7 +15,7 @@
 ### 1.3 Onboarding
 - After login, if user has no room: show Create Room / Join Room options
 - Create Room: enter room name → become admin
-- Join Room: enter/scan invite link → request access → wait for admin approval
+- Join Room: open an invite link or enter the code → request access → wait for admin approval
 
 ## 2. Room Management
 
@@ -76,7 +76,7 @@
 - System records who deleted and when
 
 ### 3.5 Category Management
-- 9 default categories: Rent, Electricity, Water, Groceries, Cleaning, Wi-Fi, Gas, Maintenance, Other
+- 9 default categories. Rent is reserved, because rent is added to every settlement automatically: Rent, Electricity, Water, Groceries, Cleaning, Wi-Fi, Gas, Maintenance, Other
 - Admin can add, rename, or disable categories
 - Disabled categories can't be used for new expenses
 - Historical records with disabled categories remain unchanged
@@ -148,7 +148,7 @@ Each monthly settlement includes:
 
 ## 6. Cleaner Service
 - Fixed monthly amount set by admin
-- Included in the appropriate monthly settlement
+- Included in the following month's settlement, only if a price is set
 - Price changes have an effective date
 - Not split into daily charges
 
@@ -167,6 +167,8 @@ Each monthly settlement includes:
 - Methods: UPI or Cash only
 - Collector confirms all payments
 - Collector's own payment is auto-confirmed
+- Collector records paying back a roommate who is in credit. Otherwise the credit carries to the next settlement
+- Collector can record a payment for someone who has moved out
 
 ### 7.3 Payment Cancellation
 - Roommate can cancel before collector confirms
@@ -232,7 +234,7 @@ Each monthly settlement includes:
 - Expense: add, edit, delete
 - Water delivery: add, backdate
 - Settlement: finalize, edit after finalize
-- Payment: sent, cancel, confirm, reverse
+- Payment: sent, cancel, confirm, reverse, paid back
 - Room: rent change, service price change, member join/depart, admin transfer
 - Category: add, rename, disable
 

@@ -1,5 +1,7 @@
 # PG Expense Manager — Development Phases
 
+> **Original plan**, kept for reference. See [PROGRESS.md](PROGRESS.md) for the current state.
+
 ## Overview
 
 The project is divided into **22 phases** (0–21), each independently testable with clear completion criteria. No phase begins without explicit approval of the previous phase.

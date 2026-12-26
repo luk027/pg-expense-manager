@@ -1,18 +1,16 @@
 {
-  "name": "pg-expense-manager-root",
+  "name": "pg-expense-manager",
   "version": "1.0.0",
   "private": true,
-  "workspaces": [
-    "apps/*"
-  ],
+  "description": "Shortcut scripts only. Each app in apps/ has its own dependencies and lockfile.",
   "scripts": {
-    "start:mobile": "npm --workspace=apps/mobile run start",
-    "start:api": "npm --workspace=apps/api run dev",
-    "build:api": "npm --workspace=apps/api run build",
-    "typecheck": "npm run --workspaces --if-present typecheck"
-  },
-  "devDependencies": {
-    "vite": "^8.3.8",
-    "vitest": "^5.1.1"
+    "install:api": "npm --prefix apps/api install",
+    "install:mobile": "npm --prefix apps/mobile install",
+    "install:all": "npm run install:api && npm run install:mobile",
+    "api": "npm --prefix apps/api run dev",
+    "api:local": "npm --prefix apps/api run dev:local",
+    "mobile": "npm --prefix apps/mobile run start",
+    "test:api": "npm --prefix apps/api run test",
+    "typecheck": "npm --prefix apps/api run typecheck && npm --prefix apps/mobile run typecheck"
   }
 }

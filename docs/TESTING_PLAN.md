@@ -1,95 +1,34 @@
-# PG Expense Manager — Testing Plan
+# Testing
 
-## 1. Testing Strategy
+## API
 
-### Levels of Testing
+```bash
+cd apps/api && npm test
+```
 
-| Level | Tool | Scope |
-|---|---|---|
-| Unit Tests | Vitest | Settlement engine, utility functions, Zod schemas |
-| Integration Tests | Vitest + Miniflare | API routes with database |
-| Component Tests | React Native Testing Library | UI components in isolation |
-| E2E Tests | Maestro (future) | Full user flows on device |
-| Manual Device Testing | Expo Dev Client / Expo Go | Every phase on real devices |
+Tests call the real routes on an in-process Postgres with the real migrations. They need no server or network, and never touch your database.
 
-### Priority
+| File | Covers |
+|---|---|
+| `settlement-engine.test.ts` | Splitting, rounding, membership rules |
+| `settlements.test.ts` | The PRD's October/November example, late bills, carry-forward, corrections, separate settlements, exact totals over several months |
+| `payments.test.ts` | Send, confirm, cancel, reverse, pay back, duplicates, landlord payments |
+| `auth.test.ts` | Passwords, sessions, old demo tokens refused, data kept after a restart |
+| `rooms.test.ts` | Access between rooms, joining and leaving, closing, water, categories, notifications, reports |
 
-The **settlement engine** is the highest-risk logic. It must have the most comprehensive unit tests before any UI is built on top of it.
+## App
 
-## 2. Unit Testing
+```bash
+cd apps/mobile && npm run typecheck && npm run lint && npm run doctor
+```
 
-### Settlement Engine (Critical — Phase 9)
-- Equal splitting with 2, 3, 4, 5, 6, 7, 8 roommates
-- Rounding: verify paise don't get lost (sum of shares = total)
-- Expense period vs. settlement period assignment
-- Carried-forward items
-- Missing bills handling
-- Multi-month bill assignment
-- Membership changes mid-month
-- Settle-immediately expenses
-- Post-finalization adjustments
-- Edge: single roommate, all roommates depart
+There are no automated app tests yet. To try it with demo data, run `npm run api:local` from the root.
 
-### Utility Functions
-- Money formatting (Indian grouping)
-- Paise ↔ rupee conversion
-- Date utilities (IST, period calculations)
-- Validation schemas (valid + invalid inputs)
+## Check on a real phone before each release
 
-## 3. Integration Testing
-
-### API Routes
-- Auth: register, login, session management
-- Room: create, invite, join, approve, settings
-- Expenses: CRUD with permission checks
-- Settlements: calculation, finalization
-- Payments: full workflow (sent → confirmed → reversed)
-- Water deliveries: including idempotency
-- Activity log: entries created for all tracked actions
-
-### Database
-- Transaction integrity (settlement + activity log in one tx)
-- Soft delete filtering
-- Constraint enforcement (one room per user, etc.)
-- Index performance on common queries
-
-## 4. Manual Device Testing (Per Phase)
-
-Every phase must be tested on:
-- [ ] Android device (via Expo Go or Dev Client)
-- [ ] iOS device (if available)
-
-### Testing Checklist per Phase
-- [ ] All new screens render correctly
-- [ ] Navigation works as expected
-- [ ] Forms validate correctly (valid + invalid input)
-- [ ] Loading states appear while data fetches
-- [ ] Empty states appear when no data exists
-- [ ] Error states appear on API failure
-- [ ] Pull-to-refresh works
-- [ ] Data persists after app restart
-- [ ] Haptic feedback fires on key actions (water tap, payment)
-- [ ] Text is readable at all system font sizes
-- [ ] Layout doesn't clip on small screens (360dp width)
-- [ ] Safe areas respected (notch, gesture bar, bottom tabs)
-- [ ] Indian number formatting correct (₹1,24,800)
-- [ ] Amounts match between different screens
-
-## 5. Regression Testing
-
-After each phase:
-- Re-test all previously approved features
-- Verify no regressions in navigation, data display, or calculations
-- Run existing unit/integration test suites
-- Check that activity log captures all new actions
-
-## 6. Quality Requirements
-
-- **Zero tolerance** for incorrect financial calculations
-- All money displayed in Indian grouping format
-- No data loss on network errors (optimistic updates roll back cleanly)
-- Activity log captures every tracked action without exception
-- Soft-deleted items never appear in calculations or active lists
-- All forms show validation errors clearly
-- No broken navigation paths
-- No unhandled promise rejections or crashes
+- [ ] Sign in, close the app fully, reopen: still signed in
+- [ ] Open an invite link while signed out, then sign in: the join screen opens with the code filled in
+- [ ] Push notification arrives, and tapping it opens the right screen, including when the app was closed
+- [ ] Date and time pickers, vibration, Back button and back gesture
+- [ ] Light and dark mode, and the largest system font size
+- [ ] Aeroplane mode: a clear message, and nothing marked as saved

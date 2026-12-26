@@ -1,23 +1,15 @@
 import { createMiddleware } from 'hono/factory';
-import { verifySessionToken, AuthUser } from '../routes/auth';
+import type { AppEnv } from '../lib/http';
+import { findSession } from '../services/auth-service';
 
-export const authMiddleware = createMiddleware(async (c, next) => {
-  const authHeader = c.req.header('Authorization');
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    return c.json({ error: 'Unauthorized: missing or invalid authorization token' }, 401);
-  }
+export const authMiddleware = createMiddleware<AppEnv>(async (c, next) => {
+  const header = c.req.header('Authorization');
+  if (!header?.startsWith('Bearer ')) return c.json({ error: 'Please sign in' }, 401);
 
-  const token = authHeader.substring(7);
-  const user = verifySessionToken(token);
+  const session = await findSession(c.get('db'), header.slice(7));
+  if (!session) return c.json({ error: 'Your session has expired. Please sign in again.' }, 401);
 
-  if (!user) {
-    return c.json({ error: 'Unauthorized: session expired or invalid' }, 401);
-  }
-
-  c.set('user', user);
+  c.set('user', session.user);
+  c.set('sessionId', session.sessionId);
   await next();
 });
-
-export function getAuthUser(c: any): AuthUser | undefined {
-  return c.get('user');
-}

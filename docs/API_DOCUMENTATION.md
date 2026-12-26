@@ -1,277 +1,106 @@
-# PG Expense Manager — API Documentation
+# API reference
 
-## Overview
+- **Live:** `https://pg-expense-manager-api.luqman-gohil-pro.workers.dev`
+- **Local:** `http://localhost:8787`
+- JSON in and out. Amounts are integer paise. Months are `YYYY-MM`, dates `YYYY-MM-DD`, in IST.
+- Send `Authorization: Bearer <token>` on everything except register, login and health.
+- Errors are `{ "error": "message" }` with 400 (bad input), 401 (sign in again), 403 (not allowed), 404, or 409 (conflicts with what's there now).
 
-- **Base URL:** `https://api.pgexpense.app` (production) / `http://localhost:8787` (development)
-- **Protocol:** HTTPS
-- **Format:** JSON
-- **Auth:** Better Auth session token (cookie-based)
-- **Framework:** Hono v4 with typed RPC
-- **Validation:** Zod schemas (shared via `@pg/shared`)
+Room paths below start with `/api/rooms/:roomId`. You must be in the room. A closed room allows reading only.
 
-## Authentication
+## Sign-in
 
-### POST /api/auth/register
-Register a new user.
-
-**Body:**
-```json
-{
-  "name": "string",
-  "email": "string",
-  "password": "string"
-}
-```
-
-**Response:** `201 Created` with session cookie.
-
-### POST /api/auth/login
-Log in and receive session.
-
-**Body:**
-```json
-{
-  "email": "string",
-  "password": "string"
-}
-```
-
-**Response:** `200 OK` with session cookie.
-
-### POST /api/auth/logout
-End current session.
-
-**Response:** `200 OK`, session cookie cleared.
-
-### GET /api/auth/session
-Get current session / user info.
-
-**Response:** `200 OK` with user object, or `401 Unauthorized`.
+| Method and path | Body | Notes |
+|---|---|---|
+| `POST /api/auth/register` | `name, email, password` | Password of 8 to 72 characters. Returns `token, user` |
+| `POST /api/auth/login` | `email, password` | Returns `token, user` |
+| `GET /api/auth/session` | | Returns `user` |
+| `POST /api/auth/logout` | | Ends this session |
+| `PUT /api/users/push-token` | `token` | Expo push token for this phone |
+| `GET /api/health` | | Version and database status |
 
 ## Rooms
 
-### POST /api/rooms
-Create a new room. User becomes admin and default collector.
+| Method and path | Who | Body |
+|---|---|---|
+| `GET /api/rooms/current` | Anyone | Returns the room, members, categories and your roles, or `hasRoom: false` with any `pendingRequest` |
+| `POST /api/rooms` | Anyone without a room | `name, monthlyRentPaise, settlementDay?` |
+| `POST /api/rooms/join` | Anyone without a room | `token` |
+| `PATCH /` | Admin | `name?, settlementDay?, notificationsEnabled?` |
+| `GET /rent/history` | Member | |
+| `POST /rent` | Admin | `newRentPaise, effectivePeriod, reason?` |
+| `POST /invite` | Admin | Returns `token, inviteUrl, expiresAt` (7 days) |
+| `POST /members/:memberId/approve` | Admin | |
+| `POST /members/:memberId/remove` | Admin | Also declines a request |
+| `POST /leave` | Member | Also withdraws your own request |
+| `POST /transfer-admin` | Admin | `newAdminUserId` |
+| `PATCH /collector` | Admin | `collectorUserId` |
+| `GET /close-check` | Admin | What is still unpaid or unsettled |
+| `POST /close` | Admin | `force?` is needed if anything is unsettled |
+| `POST /reopen` | Admin | |
 
-**Body:**
-```json
-{
-  "name": "string",
-  "monthlyRentPaise": "number"
-}
-```
+`settlementDay` is 1 to 31. 31 means the last day of the month.
 
-### GET /api/rooms/current
-Get the current user's active room with members.
+## Expenses and categories
 
-### PATCH /api/rooms/:roomId
-Update room settings (admin only). Fields: name, monthlyRentPaise, settlementDay, notificationsEnabled.
+| Method and path | Who | Notes |
+|---|---|---|
+| `GET /expenses?period&categoryId&page&limit` | Member | |
+| `GET /expenses/:id` | Member | Includes each person's share |
+| `POST /expenses` | Member | `name, amountPaise, categoryId, paidByUserId, expenseDate, settlementPreference?, billingPeriodStart?, billingPeriodEnd?` |
+| `PATCH /expenses/:id` | Member | Any of the same fields |
+| `DELETE /expenses/:id` | Member | |
+| `GET /categories` | Member | |
+| `POST /categories` | Admin | `name` |
+| `PATCH /categories/:id` | Admin | `name?, isActive?` |
+| `DELETE /categories/:id` | Admin | Disables it instead if it is a default or has expenses |
 
-### POST /api/rooms/:roomId/close
-Close and archive a room (admin only).
-
-### POST /api/rooms/:roomId/invite
-Generate an invite link (admin only). Returns a unique token with 7-day expiry.
-
-### POST /api/rooms/:roomId/join
-Request to join a room using an invite token.
-
-**Body:**
-```json
-{
-  "token": "string"
-}
-```
-
-### POST /api/rooms/:roomId/members/:memberId/approve
-Approve a pending member (admin only).
-
-### POST /api/rooms/:roomId/members/:memberId/remove
-Remove a member (admin only). Sets status to 'departed'.
-
-### POST /api/rooms/:roomId/transfer-admin
-Transfer admin role to another active member.
-
-**Body:**
-```json
-{
-  "newAdminUserId": "string"
-}
-```
-
-### PATCH /api/rooms/:roomId/collector
-Assign rent collector (admin only).
-
-**Body:**
-```json
-{
-  "collectorUserId": "string"
-}
-```
-
-## Expenses
-
-### GET /api/rooms/:roomId/expenses
-List expenses with optional filters.
-
-**Query params:** `period` (YYYY-MM), `categoryId`, `page`, `limit`
-
-### POST /api/rooms/:roomId/expenses
-Add a new shared expense. Auto-calculates equal shares.
-
-**Body:**
-```json
-{
-  "name": "string",
-  "amountPaise": "number",
-  "categoryId": "string",
-  "paidByUserId": "string",
-  "expenseDate": "YYYY-MM-DD",
-  "settlementPreference": "monthly | immediate",
-  "billingPeriodStart": "YYYY-MM-DD (optional)",
-  "billingPeriodEnd": "YYYY-MM-DD (optional)"
-}
-```
-
-### PATCH /api/rooms/:roomId/expenses/:expenseId
-Edit an expense. Logs previous values in activity.
-
-### DELETE /api/rooms/:roomId/expenses/:expenseId
-Soft-delete an expense. Excluded from calculations.
-
-## Categories
-
-### GET /api/rooms/:roomId/categories
-List room categories (active and inactive).
-
-### POST /api/rooms/:roomId/categories
-Add a category (admin only).
-
-### PATCH /api/rooms/:roomId/categories/:categoryId
-Update or disable a category (admin only).
+`settlementPreference` is `monthly` or `immediate`. The Rent category can't be used for expenses.
 
 ## Settlements
 
-### GET /api/rooms/:roomId/settlements
-List all settlements for the room.
+| Method and path | Notes |
+|---|---|
+| `GET /settlements` | Finalized ones, plus drafts for this month and any older open month |
+| `GET /settlements/:period` | Totals, everyone's share, statement lines, money collected and landlord rent |
+| `GET /settlements/by-id/:id` | The same for one settlement, including separate ones |
+| `POST /settlements/:period/finalize` | Any member. Not before the month starts |
+| `GET /balances` | Unpaid balances and credits per person |
 
-### GET /api/rooms/:roomId/settlements/:period
-Get settlement details for a specific period (YYYY-MM).
-
-### POST /api/rooms/:roomId/settlements/:period/finalize
-Finalize a settlement. Locks amounts, notifies all roommates.
-
-### GET /api/rooms/:roomId/settlements/:period/statement
-Get the full settlement statement with all line items and member shares.
+A share's `status` is `estimate`, `due`, `awaiting`, `paid`, `settled`, `credit` or `carried`.
 
 ## Payments
 
-### POST /api/rooms/:roomId/payments
-Mark payment as sent. Amount must equal full outstanding balance.
+| Method and path | Who | Body |
+|---|---|---|
+| `GET /payments` | Member | Returns `payments` and `landlordPayments` |
+| `POST /payments` | Member | `settlementId, method, idempotencyKey, amountPaise?` |
+| `POST /payments` with `payerUserId` | Collector | Records a payment from someone who left, or paying back a credit |
+| `POST /payments/:id/confirm` | Collector | |
+| `POST /payments/:id/cancel` | Payer | Before it is confirmed |
+| `POST /payments/:id/reverse` | Collector | `reason` |
+| `POST /landlord-payments` | Collector | `period, amountPaise, method, paidOn?` |
 
-**Body:**
-```json
-{
-  "settlementId": "string",
-  "method": "upi | cash",
-  "idempotencyKey": "string"
-}
-```
+`method` is `upi` or `cash`. The server works out the amount. If you send `amountPaise`, it must match, which catches a balance that changed while the screen was open. Money paid back to a roommate has a negative amount. The collector's own payments are confirmed straight away.
 
-### POST /api/rooms/:roomId/payments/:paymentId/confirm
-Confirm payment receipt (collector only).
+## Water and cleaning
 
-### POST /api/rooms/:roomId/payments/:paymentId/cancel
-Cancel a sent payment (payer only, before confirmation).
+| Method and path | Who | Body |
+|---|---|---|
+| `GET /services/configs` | Member | Current prices and history |
+| `PUT /services/configs` | Admin | `serviceType (water or cleaner), pricePaise, effectiveFrom` |
+| `GET /water-deliveries?period&date` | Member | |
+| `POST /water-deliveries` | Member | `idempotencyKey, deliveryDate?, deliveryTime?` (now by default) |
+| `POST /water-deliveries/bulk` | Member | `idempotencyKey, entries: [{ deliveryDate, deliveryTime }]` |
+| `DELETE /water-deliveries/:id` | Member | |
 
-### POST /api/rooms/:roomId/payments/:paymentId/reverse
-Reverse a confirmed payment (collector only).
+## Reports, activity and notifications
 
-**Body:**
-```json
-{
-  "reason": "string (required)"
-}
-```
-
-### POST /api/rooms/:roomId/landlord-payments
-Record a landlord payment (collector only).
-
-**Body:**
-```json
-{
-  "settlementId": "string",
-  "amountPaise": "number",
-  "method": "upi | cash",
-  "paidAt": "ISO 8601 datetime"
-}
-```
-
-## Water Deliveries
-
-### GET /api/rooms/:roomId/water-deliveries
-List water deliveries. **Query params:** `period` (YYYY-MM), `date` (YYYY-MM-DD).
-
-### POST /api/rooms/:roomId/water-deliveries
-Record a water delivery.
-
-**Body:**
-```json
-{
-  "deliveryDate": "YYYY-MM-DD",
-  "deliveryTime": "HH:mm",
-  "idempotencyKey": "string"
-}
-```
-
-### DELETE /api/rooms/:roomId/water-deliveries/:deliveryId
-Delete a water delivery (soft delete).
-
-## Services
-
-### GET /api/rooms/:roomId/services
-Get current service configurations (water price, cleaner price).
-
-### PATCH /api/rooms/:roomId/services/:serviceType
-Update service price (admin only). serviceType: 'water' or 'cleaner'.
-
-**Body:**
-```json
-{
-  "pricePaise": "number",
-  "effectiveFrom": "YYYY-MM-DD"
-}
-```
-
-## Reports
-
-### GET /api/rooms/:roomId/reports/monthly/:period
-Get monthly report for a period (YYYY-MM).
-
-### GET /api/rooms/:roomId/reports/comparison
-Compare two months.
-
-**Query params:** `period1` (YYYY-MM), `period2` (YYYY-MM).
-
-## Activity Log
-
-### GET /api/rooms/:roomId/activity
-List activity history (paginated).
-
-**Query params:** `page`, `limit`, `entityType` (optional filter).
-
-## User
-
-### POST /api/users/push-token
-Register or update the device's Expo push token.
-
-**Body:**
-```json
-{
-  "token": "string"
-}
-```
-
----
-
-> **Note:** Full request/response schemas are defined using Zod in `@pg/shared` and auto-documented via Hono's typed RPC. Each development phase will include detailed API specs for the endpoints implemented in that phase.
+| Method and path | Notes |
+|---|---|
+| `GET /reports/monthly?period` | Spending by category and payer in a calendar month, plus that month's settlement |
+| `GET /reports/comparison?basePeriod&comparePeriod` | |
+| `GET /reports/overview` | Last six months |
+| `GET /activity?filter&page&limit` | `filter`: expenses, payments, settlements, water or room |
+| `GET /notifications` | Your latest 50, with `unreadCount` |
+| `POST /notifications/read` | `ids?`. All of them if left out |

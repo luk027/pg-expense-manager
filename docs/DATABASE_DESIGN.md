@@ -45,9 +45,19 @@ landlord_payments   room_invitations
 | email | varchar(255) | Unique, not null |
 | name | varchar(100) | Not null |
 | avatar_url | text | Nullable |
+| password_hash | text | bcrypt. Null only for accounts from before passwords were stored; registering again sets it |
 | push_token | text | Expo push token, nullable |
 | created_at | timestamptz | Default now() |
 | updated_at | timestamptz | Default now() |
+
+### sessions
+| Column | Type | Notes |
+|---|---|---|
+| id | uuid | PK |
+| user_id | uuid | FK → users |
+| token_hash | varchar(64) | SHA-256 of the token, unique |
+| expires_at | timestamptz | 90 days after sign-in |
+| created_at | timestamptz | Default now() |
 
 ### rooms
 | Column | Type | Notes |
@@ -56,8 +66,8 @@ landlord_payments   room_invitations
 | name | varchar(100) | Not null |
 | admin_id | uuid | FK → users, not null |
 | collector_id | uuid | FK → users, default = admin_id |
-| monthly_rent_paise | bigint | Total room rent in paise, not null |
-| settlement_day | integer | Day of month (1–28), default 28 |
+| monthly_rent_paise | bigint | Rent when the room was created. Later changes are in rent_history |
+| settlement_day | integer | Day of month (1–31), default 31. 31 means the last day |
 | notifications_enabled | boolean | Default true |
 | status | enum('active','closed') | Default 'active' |
 | closed_at | timestamptz | Nullable |
@@ -71,12 +81,23 @@ landlord_payments   room_invitations
 | room_id | uuid | FK → rooms, not null |
 | user_id | uuid | FK → users, not null |
 | role | enum('admin','member') | Default 'member' |
-| status | enum('pending','active','departed') | Default 'pending' |
+| status | enum('pending','active','departed','archived') | Default 'pending'. 'archived' = in a room that was closed; can still read it |
 | joined_at | timestamptz | Set when approved |
 | departed_at | timestamptz | Nullable |
 | created_at | timestamptz | Default now() |
 
 **Constraints:** Unique(room_id, user_id) where status != 'departed'. A user can only be active in one room at a time.
+
+### rent_history
+| Column | Type | Notes |
+|---|---|---|
+| id | uuid | PK |
+| room_id | uuid | FK → rooms |
+| previous_rent_paise, new_rent_paise | bigint | |
+| effective_period | varchar(7) | First month with the new rent |
+| reason | varchar(200) | Nullable |
+| changed_by_user_id | uuid | FK → users |
+| created_at | timestamptz | Default now() |
 
 ### room_categories
 | Column | Type | Notes |
@@ -100,11 +121,11 @@ landlord_payments   room_invitations
 | paid_by_user_id | uuid | FK → users, not null |
 | expense_date | date | Not null |
 | expense_period | varchar(7) | YYYY-MM format, not null |
-| settlement_period | varchar(7) | YYYY-MM, nullable (assigned during settlement) |
+| settlement_period | varchar(7) | YYYY-MM of the settlement that collects it. Null for immediate expenses |
 | billing_period_start | date | Nullable, for multi-month bills |
 | billing_period_end | date | Nullable, for multi-month bills |
 | settlement_preference | enum('monthly','immediate') | Default 'monthly' |
-| settlement_id | uuid | FK → settlements, nullable |
+| settlement_id | uuid | Set once settled |
 | created_by_user_id | uuid | FK → users, not null |
 | deleted_at | timestamptz | Soft delete, nullable |
 | created_at | timestamptz | Default now() |
@@ -119,6 +140,8 @@ landlord_payments   room_invitations
 | share_paise | bigint | Individual share in paise, not null |
 | created_at | timestamptz | Default now() |
 
+Written when the expense is settled. Before that, shares are calculated on read, because they depend on who lives in the room at the end of the month.
+
 **Constraint:** Sum of share_paise for an expense = expense.amount_paise.
 
 ### settlements
@@ -126,17 +149,24 @@ landlord_payments   room_invitations
 |---|---|---|
 | id | uuid | PK |
 | room_id | uuid | FK → rooms, not null |
+| type | enum('monthly','immediate') | Default 'monthly' |
 | period | varchar(7) | YYYY-MM, not null |
+| expense_id | uuid | FK → expenses, only for 'immediate', unique |
 | status | enum('draft','finalized') | Default 'draft' |
 | finalized_by_user_id | uuid | FK → users, nullable |
 | finalized_at | timestamptz | Nullable |
 | total_rent_paise | bigint | Default 0 |
 | total_expenses_paise | bigint | Default 0 |
+| total_services_paise | bigint | Water and cleaning, included in total_expenses_paise |
 | total_carried_forward_paise | bigint | Default 0 |
+| total_adjustments_paise | bigint | Default 0 |
+| statement | jsonb | Full statement as finalized |
 | created_at | timestamptz | Default now() |
 | updated_at | timestamptz | Default now() |
 
-**Constraint:** Unique(room_id, period).
+Only finalized settlements are stored. Drafts are calculated on read.
+
+**Constraint:** Unique(room_id, period) for monthly settlements.
 
 ### settlement_member_shares
 | Column | Type | Notes |
@@ -147,11 +177,29 @@ landlord_payments   room_invitations
 | rent_share_paise | bigint | Default 0 |
 | expense_share_paise | bigint | Default 0 |
 | carried_forward_paise | bigint | Default 0 |
-| total_share_paise | bigint | Computed: rent + expense + carried |
-| amount_paid_paise | bigint | Default 0 |
-| amount_owed_paise | bigint | Computed: total - paid |
+| adjustment_paise | bigint | Corrections to earlier settlements |
+| expense_paid_paise | bigint | Expenses this person paid upfront |
+| total_share_paise | bigint | rent + expense + carried + adjustment |
+| amount_paid_paise | bigint | Confirmed payments. Negative = paid back to them |
+| amount_owed_paise | bigint | total_share - expense_paid, fixed at finalization. Negative = credit |
+| carried_to_settlement_id | uuid | Set when the unpaid rest moved to a later settlement |
 | created_at | timestamptz | Default now() |
 | updated_at | timestamptz | Default now() |
+
+### settlement_adjustments
+Corrections created when a settled expense or water delivery changes.
+
+| Column | Type | Notes |
+|---|---|---|
+| id | uuid | PK |
+| room_id, user_id | uuid | FKs |
+| amount_paise | bigint | Positive = owes more |
+| description | varchar(300) | |
+| original_period | varchar(7) | Settlement being corrected |
+| settlement_period | varchar(7) | Settlement that collects the correction |
+| settlement_id | uuid | Set once settled |
+| created_by_user_id | uuid | FK → users |
+| created_at | timestamptz | Default now() |
 
 ### payments
 | Column | Type | Notes |
@@ -161,7 +209,7 @@ landlord_payments   room_invitations
 | settlement_id | uuid | FK → settlements, not null |
 | payer_user_id | uuid | FK → users, not null |
 | collector_user_id | uuid | FK → users, not null |
-| amount_paise | bigint | Full outstanding amount, not null |
+| amount_paise | bigint | Full outstanding amount. Negative = collector paid back a credit |
 | method | enum('upi','cash') | Not null |
 | status | enum('sent','confirmed','cancelled','reversed') | Default 'sent' |
 | sent_at | timestamptz | Not null |
@@ -169,7 +217,7 @@ landlord_payments   room_invitations
 | cancelled_at | timestamptz | Nullable |
 | reversed_at | timestamptz | Nullable |
 | reversal_reason | text | Required if status = 'reversed' |
-| idempotency_key | uuid | Unique, not null |
+| idempotency_key | varchar(100) | Not null, unique per room |
 | created_at | timestamptz | Default now() |
 | updated_at | timestamptz | Default now() |
 
@@ -178,7 +226,8 @@ landlord_payments   room_invitations
 |---|---|---|
 | id | uuid | PK |
 | room_id | uuid | FK → rooms, not null |
-| settlement_id | uuid | FK → settlements, not null |
+| settlement_id | uuid | FK → settlements, nullable |
+| period | varchar(7) | Rent month |
 | paid_by_user_id | uuid | FK → users (collector), not null |
 | amount_paise | bigint | Not null |
 | method | enum('upi','cash') | Not null |
@@ -195,7 +244,9 @@ landlord_payments   room_invitations
 | price_paise | bigint | Price at time of delivery, not null |
 | recorded_by_user_id | uuid | FK → users, not null |
 | expense_period | varchar(7) | YYYY-MM, not null |
-| idempotency_key | uuid | Unique, not null |
+| settlement_period | varchar(7) | Settlement that collects it |
+| settlement_id | uuid | Set once settled |
+| idempotency_key | varchar(100) | Not null, unique per room |
 | deleted_at | timestamptz | Soft delete, nullable |
 | created_at | timestamptz | Default now() |
 
@@ -238,14 +289,25 @@ landlord_payments   room_invitations
 
 **Note:** This table is **append-only** — no `updated_at`, no deletes, no updates.
 
+### notifications
+| Column | Type | Notes |
+|---|---|---|
+| id | uuid | PK |
+| room_id | uuid | FK → rooms |
+| recipient_user_id | uuid | FK → users. One row per recipient |
+| sender_user_id | uuid | FK → users, nullable |
+| event_type, title, body, url | text | What to show and which screen to open |
+| read_at | timestamptz | Null = unread |
+| created_at | timestamptz | Default now() |
+
 ## Key Constraints & Rules
 
-1. **One active room per user** — Enforced by unique constraint on room_members(user_id) where status = 'active'.
+1. **One room per user** — Unique index on room_members(user_id) where status is 'active' or 'pending'.
 2. **One admin per room** — Enforced by application logic during admin transfer.
-3. **Full payment only** — Application validates payment.amount_paise = settlement_member_shares.amount_owed_paise.
+3. **Full payment only** — The server sets the amount. A unique index allows one payment waiting for confirmation per person and settlement.
 4. **Idempotency** — Unique constraints on idempotency_key columns (payments, water_deliveries).
 5. **No future water entries** — Application validates delivery_date ≤ current IST date.
-6. **Soft deletes** — All queries include `WHERE deleted_at IS NULL` by default via Drizzle helper.
+6. **Soft deletes** — Queries on expenses and water_deliveries filter `deleted_at IS NULL`.
 7. **Money precision** — All amounts are bigint paise. Sum of shares must always equal the total.
 8. **Timezone** — All timestamps stored as timestamptz. Application logic uses IST (Asia/Kolkata).
 

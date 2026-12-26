@@ -1,578 +1,321 @@
+import { and, desc, eq, sql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import { z } from 'zod';
-import crypto from 'crypto';
-import { authMiddleware } from '../middleware/auth';
-import { AuthUser } from './auth';
-import { roomsStore, membersStore, logActivity } from './rooms';
-import { settlementsStore, settlementSharesStore } from './settlements';
-import {
-  notifyPaymentSent,
-  notifyPaymentConfirmed,
-  notifyPaymentReversed,
-} from '../services/notification-service';
+import { schema, type Db } from '../db';
+import { isValidDate, isValidPeriod, istToday, periodLabel } from '../lib/dates';
+import { ApiError, idParam, parseBody, runInBackground, type AppContext, type AppEnv } from '../lib/http';
+import { formatPaise } from '../lib/money';
+import { logActivity } from '../services/activity-service';
+import { createNotifications, sendPush, type PushMessage } from '../services/notification-service';
+import { listMembers, lockOpenRoom, nameMap, requireRoom } from '../services/room-service';
+import { landlordSummary } from '../services/settlement-service';
 
-export interface PaymentRecord {
-  id: string;
-  roomId: string;
-  settlementId: string;
-  payerUserId: string;
-  payerName: string;
-  collectorUserId: string;
-  collectorName: string;
-  amountPaise: number;
-  method: 'upi' | 'cash';
-  status: 'sent' | 'confirmed' | 'cancelled' | 'reversed';
-  sentAt: string;
-  confirmedAt?: string | null;
-  cancelledAt?: string | null;
-  reversedAt?: string | null;
-  reversalReason?: string | null;
-  idempotencyKey: string;
-  createdAt: string;
-  updatedAt: string;
-}
+const method = z.enum(['upi', 'cash'], { errorMap: () => ({ message: 'Choose UPI or cash' }) });
 
-export interface LandlordPaymentRecord {
-  id: string;
-  roomId: string;
-  settlementId: string;
-  paidByUserId: string;
-  paidByName: string;
-  amountPaise: number;
-  method: 'upi' | 'cash';
-  paidAt: string;
-  createdAt: string;
-}
-
-// In-memory payment stores
-export const paymentsStore = new Map<string, PaymentRecord>();
-export const landlordPaymentsStore = new Map<string, LandlordPaymentRecord>();
-const idempotencyKeyMap = new Map<string, string>(); // idempotencyKey -> paymentId
-
-// -------------------------------------------------------------
-// PRE-SEED HISTORICAL PAYMENTS FOR FLAT 302 (October 2026)
-// -------------------------------------------------------------
-const DEMO_ROOM_ID = 'r3023023-3023-3023-3023-302330233023';
-const RAHUL_ID = 'u1111111-1111-1111-1111-111111111111';
-const AMAN_ID = 'u2222222-2222-2222-2222-222222222222';
-const KUNAL_ID = 'u3333333-3333-3333-3333-333333333333';
-const SAMEER_ID = 'u4444444-4444-4444-4444-444444444444';
-const OCT_SETTLEMENT_ID = 'set-2026-10-flat302';
-
-(() => {
-  const octDate = '2026-10-31T20:30:00.000Z';
-
-  // 1. Rahul (Collector) own net payment: ₹4,300 (Auto-confirmed)
-  const p1: PaymentRecord = {
-    id: 'pay-oct-rahul',
-    roomId: DEMO_ROOM_ID,
-    settlementId: OCT_SETTLEMENT_ID,
-    payerUserId: RAHUL_ID,
-    payerName: 'Rahul Sharma',
-    collectorUserId: RAHUL_ID,
-    collectorName: 'Rahul Sharma',
-    amountPaise: 430000,
-    method: 'upi',
-    status: 'confirmed',
-    sentAt: octDate,
-    confirmedAt: octDate,
-    idempotencyKey: 'idem-oct-rahul',
-    createdAt: octDate,
-    updatedAt: octDate,
-  };
-  paymentsStore.set(p1.id, p1);
-
-  // 2. Aman payment: ₹7,900 (UPI)
-  const p2: PaymentRecord = {
-    id: 'pay-oct-aman',
-    roomId: DEMO_ROOM_ID,
-    settlementId: OCT_SETTLEMENT_ID,
-    payerUserId: AMAN_ID,
-    payerName: 'Aman Verma',
-    collectorUserId: RAHUL_ID,
-    collectorName: 'Rahul Sharma',
-    amountPaise: 790000,
-    method: 'upi',
-    status: 'confirmed',
-    sentAt: octDate,
-    confirmedAt: octDate,
-    idempotencyKey: 'idem-oct-aman',
-    createdAt: octDate,
-    updatedAt: octDate,
-  };
-  paymentsStore.set(p2.id, p2);
-
-  // 3. Kunal payment: ₹7,900 (UPI)
-  const p3: PaymentRecord = {
-    id: 'pay-oct-kunal',
-    roomId: DEMO_ROOM_ID,
-    settlementId: OCT_SETTLEMENT_ID,
-    payerUserId: KUNAL_ID,
-    payerName: 'Kunal Patel',
-    collectorUserId: RAHUL_ID,
-    collectorName: 'Rahul Sharma',
-    amountPaise: 790000,
-    method: 'upi',
-    status: 'confirmed',
-    sentAt: octDate,
-    confirmedAt: octDate,
-    idempotencyKey: 'idem-oct-kunal',
-    createdAt: octDate,
-    updatedAt: octDate,
-  };
-  paymentsStore.set(p3.id, p3);
-
-  // 4. Sameer payment: ₹7,900 (Cash)
-  const p4: PaymentRecord = {
-    id: 'pay-oct-sameer',
-    roomId: DEMO_ROOM_ID,
-    settlementId: OCT_SETTLEMENT_ID,
-    payerUserId: SAMEER_ID,
-    payerName: 'Sameer Rao',
-    collectorUserId: RAHUL_ID,
-    collectorName: 'Rahul Sharma',
-    amountPaise: 790000,
-    method: 'cash',
-    status: 'confirmed',
-    sentAt: octDate,
-    confirmedAt: octDate,
-    idempotencyKey: 'idem-oct-sameer',
-    createdAt: octDate,
-    updatedAt: octDate,
-  };
-  paymentsStore.set(p4.id, p4);
-
-  // 5. Landlord rent payment: ₹28,000 via Net Banking / UPI
-  const lp1: LandlordPaymentRecord = {
-    id: 'lp-oct-landlord',
-    roomId: DEMO_ROOM_ID,
-    settlementId: OCT_SETTLEMENT_ID,
-    paidByUserId: RAHUL_ID,
-    paidByName: 'Rahul Sharma',
-    amountPaise: 2800000,
-    method: 'upi',
-    paidAt: octDate,
-    createdAt: octDate,
-  };
-  landlordPaymentsStore.set(lp1.id, lp1);
-})();
-
-// Helper to check room access
-function checkRoomAccess(roomId: string, userId: string) {
-  const room = roomsStore.get(roomId);
-  if (!room || room.status === 'closed') {
-    return { allowed: false, error: 'Room not found or closed' };
-  }
-  const member = Array.from(membersStore.values()).find(
-    (m) => m.roomId === roomId && m.userId === userId && m.status === 'active'
-  );
-  if (!member) {
-    return { allowed: false, error: 'Forbidden: you are not an active member of this room' };
-  }
-  return { allowed: true, role: member.role, member, room };
-}
-
-// -------------------------------------------------------------
-// VALIDATION SCHEMAS
-// -------------------------------------------------------------
 const sendPaymentSchema = z.object({
-  settlementId: z.string().min(1, 'Settlement ID is required'),
-  amountPaise: z.number().int().positive('Payment amount must be a positive integer in paise'),
-  method: z.enum(['upi', 'cash']),
-  idempotencyKey: z.string().min(1, 'Idempotency key is required'),
-});
-
-const reversePaymentSchema = z.object({
-  reason: z.string().min(3, 'Reversal reason must be at least 3 characters'),
+  settlementId: z.string().uuid('Settlement is required'),
+  method,
+  idempotencyKey: z.string().min(8, 'Idempotency key is required').max(100),
+  /** What the payer saw. Rejected if the balance has changed since. */
+  amountPaise: z.number().int().optional(),
+  /**
+   * Only the collector may set this: to record a payment from someone who has left the room,
+   * or to record paying back a roommate who is in credit.
+   */
+  payerUserId: z.string().uuid().optional(),
 });
 
 const landlordPaymentSchema = z.object({
-  settlementId: z.string().min(1, 'Settlement ID is required'),
-  amountPaise: z.number().int().positive('Amount must be positive integer paise'),
-  method: z.enum(['upi', 'cash']),
-  paidAt: z.string().optional(),
+  period: z.string().refine(isValidPeriod, 'Month must be YYYY-MM'),
+  amountPaise: z.number().int().positive('Amount must be more than ₹0').max(1_000_000_000, 'Amount is too large'),
+  method,
+  paidOn: z.string().refine(isValidDate, 'Enter a valid date').refine((d) => d <= istToday(), "The date can't be in the future").optional(),
 });
 
-// -------------------------------------------------------------
-// HONO ROUTER
-// -------------------------------------------------------------
-const payments = new Hono<{ Variables: { user: AuthUser } }>();
+type Payment = typeof schema.payments.$inferSelect;
 
-payments.use('*', authMiddleware);
+const payments = new Hono<AppEnv>();
 
-// -------------------------------------------------------------
-// GET /api/rooms/:roomId/payments
-// List all payments and landlord payouts for the room
-// -------------------------------------------------------------
-payments.get('/:roomId/payments', (c) => {
-  const user = c.get('user');
-  const roomId = c.req.param('roomId');
-  const settlementId = c.req.query('settlementId');
+async function listPayments(db: Db, roomId: string, paymentId?: string) {
+  const names = nameMap(await listMembers(db, roomId));
+  const name = (id: string) => names.get(id) ?? 'Former roommate';
+  const rows = await db
+    .select({ payment: schema.payments, settlement: schema.settlements, expenseName: schema.expenses.name })
+    .from(schema.payments)
+    .innerJoin(schema.settlements, eq(schema.settlements.id, schema.payments.settlementId))
+    .leftJoin(schema.expenses, eq(schema.expenses.id, schema.settlements.expenseId))
+    .where(and(eq(schema.payments.roomId, roomId), paymentId ? eq(schema.payments.id, paymentId) : undefined))
+    .orderBy(desc(schema.payments.sentAt));
+  return rows.map(({ payment: p, settlement, expenseName }) => ({
+    id: p.id,
+    roomId: p.roomId,
+    settlementId: p.settlementId,
+    settlementTitle: settlement.type === 'monthly' ? `${periodLabel(settlement.period)} settlement` : (expenseName ?? 'Expense'),
+    period: settlement.period,
+    payerUserId: p.payerUserId,
+    payerName: name(p.payerUserId),
+    collectorUserId: p.collectorUserId,
+    collectorName: name(p.collectorUserId),
+    amountPaise: p.amountPaise,
+    method: p.method,
+    status: p.status,
+    sentAt: p.sentAt.toISOString(),
+    confirmedAt: p.confirmedAt?.toISOString() ?? null,
+    cancelledAt: p.cancelledAt?.toISOString() ?? null,
+    reversedAt: p.reversedAt?.toISOString() ?? null,
+    reversalReason: p.reversalReason,
+  }));
+}
 
-  const access = checkRoomAccess(roomId, user.id);
-  if (!access.allowed) {
-    return c.json({ error: access.error }, 403);
-  }
-
-  let list = Array.from(paymentsStore.values()).filter((p) => p.roomId === roomId);
-  let landlordList = Array.from(landlordPaymentsStore.values()).filter((lp) => lp.roomId === roomId);
-
-  if (settlementId) {
-    list = list.filter((p) => p.settlementId === settlementId);
-    landlordList = landlordList.filter((lp) => lp.settlementId === settlementId);
-  }
-
-  // Sort descending by sentAt
-  list.sort((a, b) => b.sentAt.localeCompare(a.sentAt));
-  landlordList.sort((a, b) => b.paidAt.localeCompare(a.paidAt));
-
+payments.get('/:roomId/payments', async (c) => {
+  const { room } = await requireRoom(c);
+  const db = c.get('db');
+  const landlord = await db
+    .select({ payment: schema.landlordPayments, paidByName: schema.users.name })
+    .from(schema.landlordPayments)
+    .innerJoin(schema.users, eq(schema.users.id, schema.landlordPayments.paidByUserId))
+    .where(eq(schema.landlordPayments.roomId, room.id))
+    .orderBy(desc(schema.landlordPayments.paidAt), desc(schema.landlordPayments.createdAt));
   return c.json({
-    payments: list,
-    landlordPayments: landlordList,
+    payments: await listPayments(db, room.id),
+    landlordPayments: landlord.map(({ payment, paidByName }) => ({ ...payment, paidByName })),
   });
 });
 
-// -------------------------------------------------------------
-// GET /api/rooms/:roomId/payments/pending
-// List pending payments awaiting confirmation (Collector view)
-// -------------------------------------------------------------
-payments.get('/:roomId/payments/pending', (c) => {
+/**
+ * Marks the full outstanding balance of one settlement as sent.
+ * The amount always comes from the settlement, never from the client.
+ * When the balance is a credit, this records the collector paying it back, as a negative amount.
+ */
+payments.post('/:roomId/payments', async (c) => {
+  const { room } = await requireRoom(c, { write: true });
+  const input = await parseBody(c, sendPaymentSchema);
   const user = c.get('user');
-  const roomId = c.req.param('roomId');
+  const db = c.get('db');
+  const payerId = input.payerUserId ?? user.id;
+  const isForSomeoneElse = payerId !== user.id;
 
-  const access = checkRoomAccess(roomId, user.id);
-  if (!access.allowed) {
-    return c.json({ error: access.error }, 403);
-  }
+  const result = await db.transaction(async (tx) => {
+    const locked = await lockOpenRoom(tx, room.id);
 
-  const pending = Array.from(paymentsStore.values()).filter(
-    (p) => p.roomId === roomId && p.status === 'sent'
-  );
+    const [repeat] = await tx
+      .select()
+      .from(schema.payments)
+      .where(and(eq(schema.payments.roomId, room.id), eq(schema.payments.idempotencyKey, input.idempotencyKey)));
+    if (repeat) {
+      if (repeat.payerUserId !== payerId || repeat.settlementId !== input.settlementId) {
+        throw new ApiError(409, 'This payment request was already used');
+      }
+      return { paymentId: repeat.id, created: false, push: [] as PushMessage[] };
+    }
 
-  return c.json({ pendingPayments: pending, count: pending.length });
+    const members = await listMembers(tx, room.id);
+    const isCollector = locked.collectorId === user.id;
+    if (isForSomeoneElse && !isCollector) throw new ApiError(403, 'Only the rent collector can record a payment for someone else');
+
+    const [row] = await tx
+      .select({ share: schema.settlementMemberShares, settlement: schema.settlements })
+      .from(schema.settlementMemberShares)
+      .innerJoin(schema.settlements, eq(schema.settlements.id, schema.settlementMemberShares.settlementId))
+      .where(
+        and(
+          eq(schema.settlements.id, input.settlementId),
+          eq(schema.settlements.roomId, room.id),
+          eq(schema.settlementMemberShares.userId, payerId)
+        )
+      );
+    if (!row) throw new ApiError(404, 'There is no finalized settlement to pay');
+    if (row.share.carriedToSettlementId) throw new ApiError(400, 'This balance has moved to a later settlement');
+
+    const [pending] = await tx
+      .select({ id: schema.payments.id })
+      .from(schema.payments)
+      .where(and(eq(schema.payments.settlementId, input.settlementId), eq(schema.payments.payerUserId, payerId), eq(schema.payments.status, 'sent')));
+    if (pending) throw new ApiError(409, 'A payment is already waiting for confirmation');
+
+    const amountPaise = row.share.amountOwedPaise - row.share.amountPaidPaise;
+    const isPayback = amountPaise < 0;
+    if (amountPaise === 0) throw new ApiError(400, 'Nothing is owed for this settlement');
+    if (isPayback && !isCollector) throw new ApiError(400, 'You are in credit. The rent collector records it when they pay you back.');
+    if (!isPayback && isForSomeoneElse && members.some((m) => m.userId === payerId && m.status === 'active')) {
+      throw new ApiError(400, 'Roommates mark their own payments. You can only record one for someone who has left.');
+    }
+    if (input.amountPaise !== undefined && input.amountPaise !== amountPaise) {
+      throw new ApiError(409, `The amount has changed to ${formatPaise(amountPaise)}. Check it and try again.`, { expectedAmountPaise: amountPaise });
+    }
+
+    // The collector receives the money, so anything they record needs no second confirmation.
+    const isConfirmed = isCollector;
+    const now = new Date();
+    const [payment] = await tx
+      .insert(schema.payments)
+      .values({
+        roomId: room.id,
+        settlementId: input.settlementId,
+        payerUserId: payerId,
+        collectorUserId: locked.collectorId ?? locked.adminId,
+        amountPaise,
+        method: input.method,
+        status: isConfirmed ? 'confirmed' : 'sent',
+        sentAt: now,
+        confirmedAt: isConfirmed ? now : null,
+        idempotencyKey: input.idempotencyKey,
+      })
+      .returning();
+    if (isConfirmed) await addToPaid(tx, payment, amountPaise);
+
+    const names = nameMap(members);
+    const payer = names.get(payerId) ?? user.name;
+    const collector = names.get(payment.collectorUserId) ?? 'the collector';
+    await logActivity(tx, {
+      roomId: room.id,
+      userId: user.id,
+      action: isConfirmed ? 'payment_confirmed' : 'payment_sent',
+      entityType: 'payment',
+      entityId: payment.id,
+      details: { amountPaise: Math.abs(amountPaise), method: input.method, payer, collector, isPayback },
+    });
+    const push = await createNotifications(tx, room, user, {
+      event: isConfirmed ? 'payment_confirmed' : 'payment_sent',
+      title: isConfirmed ? 'Payment recorded' : 'Payment sent',
+      body: isPayback
+        ? `${collector} paid back ${formatPaise(-amountPaise)} to ${payer}`
+        : isConfirmed
+          ? `${payer} paid ${formatPaise(amountPaise)}`
+          : `${payer} sent ${formatPaise(amountPaise)} to ${collector}`,
+      url: isConfirmed ? '/payment-history' : '/collector-confirmations',
+    });
+    return { paymentId: payment.id, created: true, push };
+  });
+  runInBackground(c, sendPush(result.push));
+  const [payment] = await listPayments(db, room.id, result.paymentId);
+  return c.json({ payment }, result.created ? 201 : 200);
 });
 
-// -------------------------------------------------------------
-// POST /api/rooms/:roomId/payments
-// Mark payment as sent (roommate -> collector)
-// Enforces full payment only & auto-confirms collector's own payment
-// -------------------------------------------------------------
-payments.post('/:roomId/payments', async (c) => {
-  const user = c.get('user');
-  const roomId = c.req.param('roomId');
-
-  const access = checkRoomAccess(roomId, user.id);
-  if (!access.allowed) {
-    return c.json({ error: access.error }, 403);
-  }
-
-  const body = await c.req.json().catch(() => null);
-  const parseResult = sendPaymentSchema.safeParse(body);
-
-  if (!parseResult.success) {
-    return c.json(
-      { error: 'Validation failed', details: parseResult.error.flatten().fieldErrors },
-      400
+async function addToPaid(tx: Db, payment: Payment, paise: number) {
+  await tx
+    .update(schema.settlementMemberShares)
+    .set({ amountPaidPaise: sql`${schema.settlementMemberShares.amountPaidPaise} + ${paise}`, updatedAt: new Date() })
+    .where(
+      and(
+        eq(schema.settlementMemberShares.settlementId, payment.settlementId),
+        eq(schema.settlementMemberShares.userId, payment.payerUserId)
+      )
     );
-  }
+}
 
-  const data = parseResult.data;
+/** Shared by confirm, cancel and reverse: lock, load, check, change, log, notify. */
+async function changePayment(
+  c: AppContext,
+  roomId: string,
+  change: (tx: Db, payment: Payment, payerName: string) => Promise<{ action: string; details?: Record<string, unknown>; notify?: { event: 'payment_confirmed' | 'payment_reversed'; title: string; body: string } }>
+) {
+  const paymentId = idParam(c, 'paymentId', 'Payment');
+  const user = c.get('user');
+  const db = c.get('db');
+  const push = await db.transaction(async (tx) => {
+    const room = await lockOpenRoom(tx, roomId);
+    const [payment] = await tx.select().from(schema.payments).where(and(eq(schema.payments.id, paymentId), eq(schema.payments.roomId, roomId)));
+    if (!payment) throw new ApiError(404, 'Payment not found');
+    const payer = nameMap(await listMembers(tx, roomId)).get(payment.payerUserId) ?? 'Former roommate';
 
-  // Check idempotency
-  if (idempotencyKeyMap.has(data.idempotencyKey)) {
-    const existingId = idempotencyKeyMap.get(data.idempotencyKey)!;
-    const existingPayment = paymentsStore.get(existingId);
-    if (existingPayment) {
-      return c.json({ success: true, payment: existingPayment, idempotent: true }, 200);
-    }
-  }
+    const { action, details, notify } = await change(tx, payment, payer);
+    await logActivity(tx, {
+      roomId,
+      userId: user.id,
+      action,
+      entityType: 'payment',
+      entityId: paymentId,
+      details: { amountPaise: Math.abs(payment.amountPaise), method: payment.method, payer, isPayback: payment.amountPaise < 0, ...details },
+    });
+    return notify ? createNotifications(tx, room, user, { ...notify, url: '/payment-history' }) : [];
+  });
+  runInBackground(c, sendPush(push));
+  const [payment] = await listPayments(db, roomId, paymentId);
+  return c.json({ payment });
+}
 
-  const room = access.room!;
-  const collector = Array.from(membersStore.values()).find(
-    (m) => m.roomId === roomId && m.userId === room.collectorId
-  );
-  const collectorName = collector?.name || 'Rent Collector';
+const setPayment = (tx: Db, id: string, values: Partial<typeof schema.payments.$inferInsert>) =>
+  tx.update(schema.payments).set({ ...values, updatedAt: new Date() }).where(eq(schema.payments.id, id));
 
-  // Validate full payment only rule
-  // Check member shares for this settlement
-  const shares = settlementSharesStore.get(data.settlementId) || [];
-  const myShare = shares.find((s) => s.userId === user.id);
+payments.post('/:roomId/payments/:paymentId/confirm', async (c) => {
+  const { room } = await requireRoom(c, { write: true, role: 'collector', action: 'confirm payments' });
+  return changePayment(c, room.id, async (tx, payment, payer) => {
+    if (payment.status !== 'sent') throw new ApiError(409, `This payment is already ${payment.status}`);
+    await setPayment(tx, payment.id, { status: 'confirmed', confirmedAt: new Date() });
+    await addToPaid(tx, payment, payment.amountPaise);
+    return {
+      action: 'payment_confirmed',
+      notify: { event: 'payment_confirmed', title: 'Payment confirmed', body: `${c.get('user').name} confirmed ${formatPaise(payment.amountPaise)} from ${payer}` },
+    };
+  });
+});
 
-  if (myShare) {
-    const outstanding = myShare.amountOwedPaise - myShare.amountPaidPaise;
-    if (data.amountPaise !== outstanding && outstanding > 0) {
-      return c.json(
-        {
-          error: `Full payment required. Expected ₹${(outstanding / 100).toLocaleString('en-IN')}, received ₹${(data.amountPaise / 100).toLocaleString('en-IN')}`,
-          expectedAmountPaise: outstanding,
-        },
-        400
+payments.post('/:roomId/payments/:paymentId/cancel', async (c) => {
+  const { room } = await requireRoom(c, { write: true });
+  return changePayment(c, room.id, async (tx, payment) => {
+    if (payment.payerUserId !== c.get('user').id) throw new ApiError(403, 'Only the person who sent it can cancel this payment');
+    if (payment.status !== 'sent') throw new ApiError(409, `This payment is already ${payment.status}`);
+    await setPayment(tx, payment.id, { status: 'cancelled', cancelledAt: new Date() });
+    return { action: 'payment_cancelled' };
+  });
+});
+
+payments.post('/:roomId/payments/:paymentId/reverse', async (c) => {
+  const { room } = await requireRoom(c, { write: true, role: 'collector', action: 'reverse payments' });
+  const { reason } = await parseBody(c, z.object({ reason: z.string({ required_error: 'Enter a reason' }).trim().min(3, 'Enter a reason').max(300) }));
+  return changePayment(c, room.id, async (tx, payment, payer) => {
+    if (payment.status !== 'confirmed') throw new ApiError(409, 'Only a confirmed payment can be reversed');
+    await setPayment(tx, payment.id, { status: 'reversed', reversedAt: new Date(), reversalReason: reason });
+    await addToPaid(tx, payment, -payment.amountPaise);
+    return {
+      action: 'payment_reversed',
+      details: { reason },
+      notify: { event: 'payment_reversed', title: 'Payment reversed', body: `${formatPaise(Math.abs(payment.amountPaise))} ${payment.amountPaise < 0 ? 'paid back to' : 'from'} ${payer} was reversed: ${reason}` },
+    };
+  });
+});
+
+payments.post('/:roomId/landlord-payments', async (c) => {
+  const { room } = await requireRoom(c, { write: true, role: 'collector', action: 'record rent paid to the landlord' });
+  const input = await parseBody(c, landlordPaymentSchema);
+  const user = c.get('user');
+  const landlordPayment = await c.get('db').transaction(async (tx) => {
+    await lockOpenRoom(tx, room.id);
+    const { remainingPaise } = await landlordSummary(tx, room, input.period);
+    if (input.amountPaise > remainingPaise) {
+      throw new ApiError(
+        400,
+        remainingPaise === 0 ? `${periodLabel(input.period)} rent is already fully paid` : `Only ${formatPaise(remainingPaise)} is left to pay for ${periodLabel(input.period)}`
       );
     }
-  }
-
-  const now = new Date().toISOString();
-  const paymentId = crypto.randomUUID();
-
-  // Collector's own payment is auto-confirmed immediately
-  const isCollectorSelf = user.id === room.collectorId;
-  const status = isCollectorSelf ? 'confirmed' : 'sent';
-  const confirmedAt = isCollectorSelf ? now : null;
-
-  const newPayment: PaymentRecord = {
-    id: paymentId,
-    roomId,
-    settlementId: data.settlementId,
-    payerUserId: user.id,
-    payerName: user.name,
-    collectorUserId: room.collectorId,
-    collectorName,
-    amountPaise: data.amountPaise,
-    method: data.method,
-    status,
-    sentAt: now,
-    confirmedAt,
-    idempotencyKey: data.idempotencyKey,
-    createdAt: now,
-    updatedAt: now,
-  };
-
-  paymentsStore.set(paymentId, newPayment);
-  idempotencyKeyMap.set(data.idempotencyKey, paymentId);
-
-  // Update settlement member share if confirmed
-  if (isCollectorSelf && myShare) {
-    myShare.amountPaidPaise += data.amountPaise;
-  }
-
-  // Audit activity log
-  logActivity(roomId, user.id, isCollectorSelf ? 'payment_confirmed' : 'payment_sent', {
-    paymentId,
-    settlementId: data.settlementId,
-    amountPaise: data.amountPaise,
-    method: data.method,
-    payer: user.name,
-    collector: collectorName,
-    autoConfirmed: isCollectorSelf,
+    const [settlement] = await tx
+      .select({ id: schema.settlements.id })
+      .from(schema.settlements)
+      .where(and(eq(schema.settlements.roomId, room.id), eq(schema.settlements.type, 'monthly'), eq(schema.settlements.period, input.period)));
+    const [created] = await tx
+      .insert(schema.landlordPayments)
+      .values({
+        roomId: room.id,
+        settlementId: settlement?.id,
+        period: input.period,
+        paidByUserId: user.id,
+        amountPaise: input.amountPaise,
+        method: input.method,
+        paidAt: new Date(`${input.paidOn ?? istToday()}T12:00:00+05:30`),
+      })
+      .returning();
+    await logActivity(tx, {
+      roomId: room.id,
+      userId: user.id,
+      action: 'landlord_payment_recorded',
+      entityType: 'payment',
+      entityId: created.id,
+      details: { period: input.period, amountPaise: input.amountPaise, method: input.method },
+    });
+    return created;
   });
-
-  // Broadcast push notification
-  if (isCollectorSelf) {
-    notifyPaymentConfirmed(roomId, newPayment, user);
-  } else {
-    notifyPaymentSent(roomId, newPayment, user);
-  }
-
-  return c.json({ success: true, payment: newPayment }, 201);
-});
-
-// -------------------------------------------------------------
-// POST /api/rooms/:roomId/payments/:paymentId/confirm
-// Confirm payment receipt (Collector only)
-// -------------------------------------------------------------
-payments.post('/:roomId/payments/:paymentId/confirm', (c) => {
-  const user = c.get('user');
-  const roomId = c.req.param('roomId');
-  const paymentId = c.req.param('paymentId');
-
-  const access = checkRoomAccess(roomId, user.id);
-  if (!access.allowed) {
-    return c.json({ error: access.error }, 403);
-  }
-
-  const room = access.room!;
-  // Only the assigned collector or admin can confirm payments
-  if (user.id !== room.collectorId && user.id !== room.adminId) {
-    return c.json({ error: 'Forbidden: only the assigned rent collector can confirm payments' }, 403);
-  }
-
-  const payment = paymentsStore.get(paymentId);
-  if (!payment || payment.roomId !== roomId) {
-    return c.json({ error: 'Payment not found' }, 404);
-  }
-
-  if (payment.status !== 'sent') {
-    return c.json({ error: `Cannot confirm payment with status '${payment.status}'` }, 400);
-  }
-
-  const now = new Date().toISOString();
-  payment.status = 'confirmed';
-  payment.confirmedAt = now;
-  payment.updatedAt = now;
-
-  // Update settlement share
-  const shares = settlementSharesStore.get(payment.settlementId) || [];
-  const payerShare = shares.find((s) => s.userId === payment.payerUserId);
-  if (payerShare) {
-    payerShare.amountPaidPaise += payment.amountPaise;
-  }
-
-  logActivity(roomId, user.id, 'payment_confirmed', {
-    paymentId,
-    amountPaise: payment.amountPaise,
-    payer: payment.payerName,
-    confirmedBy: user.name,
-  });
-
-  // Broadcast push notification
-  notifyPaymentConfirmed(roomId, payment, user);
-
-  return c.json({ success: true, payment });
-});
-
-// -------------------------------------------------------------
-// POST /api/rooms/:roomId/payments/:paymentId/cancel
-// Cancel a sent payment before confirmation (Payer only)
-// -------------------------------------------------------------
-payments.post('/:roomId/payments/:paymentId/cancel', (c) => {
-  const user = c.get('user');
-  const roomId = c.req.param('roomId');
-  const paymentId = c.req.param('paymentId');
-
-  const access = checkRoomAccess(roomId, user.id);
-  if (!access.allowed) {
-    return c.json({ error: access.error }, 403);
-  }
-
-  const payment = paymentsStore.get(paymentId);
-  if (!payment || payment.roomId !== roomId) {
-    return c.json({ error: 'Payment not found' }, 404);
-  }
-
-  if (payment.payerUserId !== user.id) {
-    return c.json({ error: 'Forbidden: only the payer can cancel their sent payment' }, 403);
-  }
-
-  if (payment.status !== 'sent') {
-    return c.json({ error: 'Only unconfirmed pending payments can be cancelled' }, 400);
-  }
-
-  const now = new Date().toISOString();
-  payment.status = 'cancelled';
-  payment.cancelledAt = now;
-  payment.updatedAt = now;
-
-  logActivity(roomId, user.id, 'payment_cancelled', {
-    paymentId,
-    amountPaise: payment.amountPaise,
-    payer: user.name,
-  });
-
-  return c.json({ success: true, payment });
-});
-
-// -------------------------------------------------------------
-// POST /api/rooms/:roomId/payments/:paymentId/reverse
-// Reverse a confirmed payment (Collector only, reason required)
-// -------------------------------------------------------------
-payments.post('/:roomId/payments/:paymentId/reverse', async (c) => {
-  const user = c.get('user');
-  const roomId = c.req.param('roomId');
-  const paymentId = c.req.param('paymentId');
-
-  const access = checkRoomAccess(roomId, user.id);
-  if (!access.allowed) {
-    return c.json({ error: access.error }, 403);
-  }
-
-  const room = access.room!;
-  if (user.id !== room.collectorId && user.id !== room.adminId) {
-    return c.json({ error: 'Forbidden: only the rent collector can reverse payments' }, 403);
-  }
-
-  const payment = paymentsStore.get(paymentId);
-  if (!payment || payment.roomId !== roomId) {
-    return c.json({ error: 'Payment not found' }, 404);
-  }
-
-  if (payment.status !== 'confirmed') {
-    return c.json({ error: 'Only confirmed payments can be reversed' }, 400);
-  }
-
-  const body = await c.req.json().catch(() => null);
-  const parseResult = reversePaymentSchema.safeParse(body);
-  if (!parseResult.success) {
-    return c.json({ error: 'Reversal reason is required', details: parseResult.error.flatten().fieldErrors }, 400);
-  }
-
-  const now = new Date().toISOString();
-  payment.status = 'reversed';
-  payment.reversedAt = now;
-  payment.reversalReason = parseResult.data.reason;
-  payment.updatedAt = now;
-
-  // Deduct from settlement share
-  const shares = settlementSharesStore.get(payment.settlementId) || [];
-  const payerShare = shares.find((s) => s.userId === payment.payerUserId);
-  if (payerShare) {
-    payerShare.amountPaidPaise = Math.max(0, payerShare.amountPaidPaise - payment.amountPaise);
-  }
-
-  logActivity(roomId, user.id, 'payment_reversed', {
-    paymentId,
-    amountPaise: payment.amountPaise,
-    payer: payment.payerName,
-    reversedBy: user.name,
-    reason: parseResult.data.reason,
-  });
-
-  // Broadcast push notification
-  notifyPaymentReversed(roomId, payment, user, parseResult.data.reason);
-
-  return c.json({ success: true, payment });
-});
-
-// -------------------------------------------------------------
-// POST /api/rooms/:roomId/landlord-payments
-// Record payout to property landlord (Collector only)
-// -------------------------------------------------------------
-payments.post('/:roomId/landlord-payments', async (c) => {
-  const user = c.get('user');
-  const roomId = c.req.param('roomId');
-
-  const access = checkRoomAccess(roomId, user.id);
-  if (!access.allowed) {
-    return c.json({ error: access.error }, 403);
-  }
-
-  const room = access.room!;
-  if (user.id !== room.collectorId && user.id !== room.adminId) {
-    return c.json({ error: 'Forbidden: only the rent collector can record landlord payments' }, 403);
-  }
-
-  const body = await c.req.json().catch(() => null);
-  const parseResult = landlordPaymentSchema.safeParse(body);
-  if (!parseResult.success) {
-    return c.json({ error: 'Validation failed', details: parseResult.error.flatten().fieldErrors }, 400);
-  }
-
-  const data = parseResult.data;
-  const now = new Date().toISOString();
-  const id = crypto.randomUUID();
-
-  const record: LandlordPaymentRecord = {
-    id,
-    roomId,
-    settlementId: data.settlementId,
-    paidByUserId: user.id,
-    paidByName: user.name,
-    amountPaise: data.amountPaise,
-    method: data.method,
-    paidAt: data.paidAt || now,
-    createdAt: now,
-  };
-
-  landlordPaymentsStore.set(id, record);
-
-  logActivity(roomId, user.id, 'landlord_payment_recorded', {
-    landlordPaymentId: id,
-    settlementId: data.settlementId,
-    amountPaise: data.amountPaise,
-    method: data.method,
-    recordedBy: user.name,
-  });
-
-  return c.json({ success: true, landlordPayment: record }, 201);
+  return c.json({ landlordPayment: { ...landlordPayment, paidByName: user.name } }, 201);
 });
 
 export default payments;

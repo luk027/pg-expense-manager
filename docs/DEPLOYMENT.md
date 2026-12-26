@@ -1,153 +1,47 @@
-# PG Expense Manager — Deployment
+# Deployment
 
-## 1. Development Environment
+Deploy the API before the app. An app build from this version doesn't work with the 1.0 API.
 
-### Prerequisites
-- Node.js 20+
-- npm 10+
-- Expo CLI (`npx expo`)
-- Wrangler CLI (`npx wrangler`)
-- Expo Go app on mobile device (for QR code testing)
-- Git
-
-### Setup
-```bash
-# Clone the repo
-git clone <repo-url>
-cd pg-expense-manager
-
-# Install dependencies
-pnpm install
-
-# Set up environment variables
-cp apps/api/.env.example apps/api/.env
-cp apps/mobile/.env.example apps/mobile/.env
-# Edit .env files with your Neon connection string, auth secrets, etc.
-
-# Run database migrations
-pnpm --filter api db:migrate
-
-# Start development (both mobile + API)
-pnpm dev
-```
-
-### Development Servers
-- **Mobile:** `pnpm --filter mobile start` → Expo dev server with QR code
-- **API:** `pnpm --filter api dev` → Wrangler local dev server on port 8787
-
-### QR Code Testing
-1. Start the dev server: `cd apps/mobile && pnpm start`
-2. Scan the QR code with Expo Go (Android/iOS)
-3. Ensure mobile device and dev machine are on the **same network**
-4. API must be running for data features to work
-
-## 2. Database
-
-### Neon Setup
-1. Create a Neon project at https://neon.tech
-2. Copy the connection string
-3. Set `DATABASE_URL` in `apps/api/.env`
-4. Run migrations: `pnpm --filter api db:migrate`
-
-### Migration Commands
-```bash
-# Generate a new migration from schema changes
-pnpm --filter api db:generate
-
-# Run pending migrations
-pnpm --filter api db:migrate
-
-# Push schema directly (dev only, skips migration files)
-pnpm --filter api db:push
-```
-
-## 3. API Deployment (Cloudflare Workers)
-
-### Configuration
-- `apps/api/wrangler.toml` — Workers config
-- Hyperdrive binding for Neon (TCP mode, caching disabled)
-- Secrets: `BETTER_AUTH_SECRET`, `DATABASE_URL`, `EXPO_PUSH_ACCESS_TOKEN`
-
-### Deploy Commands
-```bash
-# Deploy to staging
-pnpm --filter api deploy:staging
-
-# Deploy to production
-pnpm --filter api deploy:production
-
-# Set secrets
-npx wrangler secret put BETTER_AUTH_SECRET
-npx wrangler secret put DATABASE_URL
-```
-
-### Cloudflare Cron Triggers
-- Settlement date reminders (configured in `wrangler.toml`)
-
-## 4. Mobile App Build (EAS)
-
-### Prerequisites
-- Expo account
-- EAS CLI: `npm install -g eas-cli`
-- `eas.json` configured in `apps/mobile/`
-
-### Build Profiles
+## 1. Database
 
 ```bash
-# Development build (includes dev tools, QR testing)
-eas build --platform android --profile development
-
-# Preview build (internal testing, no dev tools)
-eas build --platform all --profile preview
-
-# Production build (app store submission)
-eas build --platform all --profile production
+cd apps/api
+npm run db:migrate      # applies pending migrations to DATABASE_URL in .env
 ```
 
-### Over-the-Air Updates
+Migrations only add to the schema so far, so the running API keeps working while you deploy.
+
+## 2. API
+
 ```bash
-# Push an OTA update (JS changes only)
-eas update --branch production --message "Bug fix description"
+cd apps/api
+npx wrangler secret put DATABASE_URL     # first time only
+npm test && npm run build                # build is a dry run
+npm run deploy                           # production: pg-expense-manager-api
+npm run deploy:staging                   # staging: pg-expense-manager-api-staging
+curl https://<your-worker>/api/health    # expect "version":"2.0.0","database":"ok"
 ```
 
-## 5. Environment Variables
+Use Neon's **pooled** connection string (its host contains `-pooler`).
 
-### API (`apps/api/.env`)
-```env
-DATABASE_URL=postgresql://user:pass@host/db?sslmode=require
-BETTER_AUTH_SECRET=your-secret-key
-BETTER_AUTH_URL=http://localhost:8787  # or production URL
-EXPO_PUSH_ACCESS_TOKEN=your-expo-push-token
+Password hashing takes noticeable CPU time. If sign-in fails with error 1102 on the Workers free plan, the Worker has hit the plan's CPU limit and needs the paid plan.
+
+## 3. App
+
+```bash
+cd apps/mobile
+npx eas-cli@latest build --platform android --profile preview      # APK for testing
+npx eas-cli@latest build --platform all --profile production       # stores
 ```
 
-### Mobile (`apps/mobile/.env`)
-```env
-EXPO_PUBLIC_API_URL=http://localhost:8787
-# Production: https://api.pgexpense.app
-```
+Run EAS from `apps/mobile`. `eas.json` sets the API address for each profile. The `development` profile uses a local network address that you need to change to your own computer's.
 
-## 6. CI/CD (GitHub Actions)
+This version adds native modules, so it needs a new build. An over-the-air update is not enough.
 
-### On Pull Request
-1. Lint (ESLint + Prettier)
-2. Type check (`tsc --noEmit`)
-3. Unit tests (Vitest)
-4. Integration tests
-5. Build check
+## Settings
 
-### On Merge to Main
-1. All PR checks
-2. Deploy API to staging
-3. Trigger EAS preview build
-
-### On Release Tag
-1. Deploy API to production
-2. Trigger EAS production build
-3. Submit to app stores (future)
-
-## 7. Monitoring
-
-- **Error Tracking:** Sentry (crashes + performance)
-- **API Metrics:** Cloudflare Workers analytics
-- **Database:** Neon dashboard (queries, connections)
-- **Push Notifications:** Expo push receipts
+| Where | Name | Purpose |
+|---|---|---|
+| API secret or `.env` | `DATABASE_URL` | Neon connection string |
+| API `.env` | `PORT` | Local port, 8787 by default |
+| App `.env` or `eas.json` | `EXPO_PUBLIC_API_URL` | API address. Public, so never put secrets in it |

@@ -1,32 +1,29 @@
+import type { ExtractTablesWithRelations } from 'drizzle-orm';
+import type { PgDatabase } from 'drizzle-orm/pg-core';
 import { drizzle } from 'drizzle-orm/postgres-js';
 import postgres from 'postgres';
 import * as schema from './schema';
-import * as dotenv from 'dotenv';
-dotenv.config();
-
-let dbInstance: ReturnType<typeof drizzle<typeof schema>> | null = null;
-
-export function getDb(customUrl?: string) {
-  if (dbInstance) {
-    return dbInstance;
-  }
-
-  const connectionString = customUrl || process.env.DATABASE_URL;
-  if (connectionString) {
-    const client = postgres(connectionString, {
-      max: 10,
-      idle_timeout: 20,
-      connect_timeout: 10,
-    });
-    dbInstance = drizzle(client, { schema });
-    return dbInstance;
-  }
-
-  return null;
-}
-
-export function isDbConnected(): boolean {
-  return Boolean(process.env.DATABASE_URL);
-}
 
 export { schema };
+
+/** Works for postgres.js, PGlite (tests, local dev) and transactions. */
+export type Db = PgDatabase<any, typeof schema, ExtractTablesWithRelations<typeof schema>>;
+
+export interface DbConnection {
+  db: Db;
+  close: () => Promise<void>;
+}
+
+export function connect(connectionString: string, maxConnections = 1): DbConnection {
+  const client = postgres(connectionString, {
+    max: maxConnections,
+    idle_timeout: 20,
+    connect_timeout: 10,
+    // Neon's pooled endpoint does not support named prepared statements.
+    prepare: false,
+  });
+  return {
+    db: drizzle(client, { schema }),
+    close: () => client.end({ timeout: 5 }),
+  };
+}

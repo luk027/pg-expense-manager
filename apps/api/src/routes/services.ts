@@ -1,510 +1,218 @@
+import { and, desc, eq, isNull } from 'drizzle-orm';
 import { Hono } from 'hono';
 import { z } from 'zod';
-import crypto from 'crypto';
-import { authMiddleware } from '../middleware/auth';
-import { AuthUser } from './auth';
-import { roomsStore, membersStore, logActivity } from './rooms';
-import { notifyWaterDeliveryLogged } from '../services/notification-service';
+import { schema, type Db } from '../db';
+import { istTime, istToday, isValidDate } from '../lib/dates';
+import { ApiError, idParam, parseBody, runInBackground, type AppEnv, type AuthUser } from '../lib/http';
+import { formatPaise } from '../lib/money';
+import { logActivity } from '../services/activity-service';
+import { createNotifications, sendPush } from '../services/notification-service';
+import { listMembers, lockOpenRoom, nameMap, requireRoom, type Room } from '../services/room-service';
+import { adjustForDeletedDelivery, servicePrice, settlementPeriodFor } from '../services/settlement-service';
 
-export interface ServiceConfigRecord {
-  id: string;
-  roomId: string;
-  serviceType: 'water' | 'cleaner';
-  pricePaise: number;
-  effectiveFrom: string; // YYYY-MM-DD
-  setByUserId: string;
-  setByName: string;
-  createdAt: string;
-}
+const date = z.string().refine(isValidDate, 'Enter a valid date');
+const time = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Time must be HH:MM');
+const idempotencyKey = z.string().min(8, 'Idempotency key is required').max(80);
 
-export interface WaterDeliveryRecord {
-  id: string;
-  roomId: string;
-  deliveryDate: string; // YYYY-MM-DD
-  deliveryTime: string; // HH:MM or HH:MM:SS
-  pricePaise: number;
-  recordedByUserId: string;
-  recordedByName: string;
-  expensePeriod: string; // YYYY-MM
-  idempotencyKey: string;
-  deletedAt: string | null;
-  createdAt: string;
-}
-
-// In-memory data stores
-export const serviceConfigsStore = new Map<string, ServiceConfigRecord>();
-export const waterDeliveriesStore = new Map<string, WaterDeliveryRecord>();
-const waterIdempotencyKeyMap = new Map<string, string>(); // idempotencyKey -> deliveryId
-
-// Helper to check room access
-function checkRoomAccess(roomId: string, userId: string) {
-  const room = roomsStore.get(roomId);
-  if (!room || room.status === 'closed') {
-    return { allowed: false, error: 'Room not found or closed' };
-  }
-  const member = Array.from(membersStore.values()).find(
-    (m) => m.roomId === roomId && m.userId === userId && m.status === 'active'
-  );
-  if (!member) {
-    return { allowed: false, error: 'Forbidden: you are not an active member of this room' };
-  }
-  return { allowed: true, role: member.role, member, room };
-}
-
-// Helper to get active service price as of a given date (default today)
-export function getActiveServicePrice(roomId: string, serviceType: 'water' | 'cleaner', asOfDate?: string): number {
-  const targetDate = asOfDate || new Date().toISOString().substring(0, 10);
-  const configs = Array.from(serviceConfigsStore.values()).filter(
-    (sc) => sc.roomId === roomId && sc.serviceType === serviceType && sc.effectiveFrom <= targetDate
-  );
-
-  if (configs.length === 0) {
-    // Default prices: Water = ₹40 (4000 paise), Cleaner = ₹3,000 (300000 paise)
-    return serviceType === 'water' ? 4000 : 300000;
-  }
-
-  // Sort descending by effectiveFrom
-  configs.sort((a, b) => b.effectiveFrom.localeCompare(a.effectiveFrom));
-  return configs[0].pricePaise;
-}
-
-// -------------------------------------------------------------
-// PRE-SEED FLAT 302 SERVICE CONFIGS & HISTORICAL WATER DELIVERIES
-// -------------------------------------------------------------
-const DEMO_ROOM_ID = 'r3023023-3023-3023-3023-302330233023';
-const RAHUL_ID = 'u1111111-1111-1111-1111-111111111111';
-const AMAN_ID = 'u2222222-2222-2222-2222-222222222222';
-
-(() => {
-  const now = new Date().toISOString();
-
-  // 1. Initial service configs
-  const scWater: ServiceConfigRecord = {
-    id: 'sc-flat302-water-default',
-    roomId: DEMO_ROOM_ID,
-    serviceType: 'water',
-    pricePaise: 4000, // ₹40 per water delivery
-    effectiveFrom: '2026-10-01',
-    setByUserId: RAHUL_ID,
-    setByName: 'Rahul Sharma',
-    createdAt: now,
-  };
-  serviceConfigsStore.set(scWater.id, scWater);
-
-  const scCleaner: ServiceConfigRecord = {
-    id: 'sc-flat302-cleaner-default',
-    roomId: DEMO_ROOM_ID,
-    serviceType: 'cleaner',
-    pricePaise: 300000, // ₹3,000 monthly cleaner salary
-    effectiveFrom: '2026-10-01',
-    setByUserId: RAHUL_ID,
-    setByName: 'Rahul Sharma',
-    createdAt: now,
-  };
-  serviceConfigsStore.set(scCleaner.id, scCleaner);
-
-  // 2. Pre-seed October 2026 deliveries (15 deliveries)
-  const octDates = [
-    { date: '2026-10-02', time: '09:00', by: RAHUL_ID, name: 'Rahul Sharma' },
-    { date: '2026-10-04', time: '10:15', by: AMAN_ID, name: 'Aman Verma' },
-    { date: '2026-10-07', time: '08:45', by: RAHUL_ID, name: 'Rahul Sharma' },
-    { date: '2026-10-09', time: '11:00', by: AMAN_ID, name: 'Aman Verma' },
-    { date: '2026-10-11', time: '09:30', by: RAHUL_ID, name: 'Rahul Sharma' },
-    { date: '2026-10-14', time: '10:00', by: AMAN_ID, name: 'Aman Verma' },
-    { date: '2026-10-16', time: '08:30', by: RAHUL_ID, name: 'Rahul Sharma' },
-    { date: '2026-10-18', time: '12:00', by: AMAN_ID, name: 'Aman Verma' },
-    { date: '2026-10-21', time: '09:15', by: RAHUL_ID, name: 'Rahul Sharma' },
-    { date: '2026-10-23', time: '10:30', by: AMAN_ID, name: 'Aman Verma' },
-    { date: '2026-10-25', time: '09:00', by: RAHUL_ID, name: 'Rahul Sharma' },
-    // Multiple deliveries on same day (Oct 28)
-    { date: '2026-10-28', time: '09:30', by: RAHUL_ID, name: 'Rahul Sharma' },
-    { date: '2026-10-28', time: '17:00', by: AMAN_ID, name: 'Aman Verma' },
-    { date: '2026-10-30', time: '09:00', by: RAHUL_ID, name: 'Rahul Sharma' },
-  ];
-
-  octDates.forEach((d, idx) => {
-    const id = `wd-oct-${idx + 1}`;
-    waterDeliveriesStore.set(id, {
-      id,
-      roomId: DEMO_ROOM_ID,
-      deliveryDate: d.date,
-      deliveryTime: d.time,
-      pricePaise: 4000,
-      recordedByUserId: d.by,
-      recordedByName: d.name,
-      expensePeriod: '2026-10',
-      idempotencyKey: `idem-oct-wd-${idx + 1}`,
-      deletedAt: null,
-      createdAt: `${d.date}T${d.time}:00.000Z`,
-    });
-  });
-
-  // 3. Pre-seed November 2026 deliveries (including PRD example on Nov 12!)
-  const novDates = [
-    { date: '2026-11-02', time: '09:00', by: RAHUL_ID, name: 'Rahul Sharma' },
-    { date: '2026-11-05', time: '10:30', by: AMAN_ID, name: 'Aman Verma' },
-    { date: '2026-11-08', time: '08:45', by: RAHUL_ID, name: 'Rahul Sharma' },
-    { date: '2026-11-11', time: '09:15', by: AMAN_ID, name: 'Aman Verma' },
-    // Nov 12 PRD canonical example (two deliveries same day = ₹80)
-    { date: '2026-11-12', time: '09:00', by: RAHUL_ID, name: 'Rahul Sharma' },
-    { date: '2026-11-12', time: '18:30', by: AMAN_ID, name: 'Aman Verma' },
-    // Nov 13 PRD example
-    { date: '2026-11-13', time: '10:00', by: RAHUL_ID, name: 'Rahul Sharma' },
-    { date: '2026-11-16', time: '09:00', by: AMAN_ID, name: 'Aman Verma' },
-    { date: '2026-11-19', time: '11:15', by: RAHUL_ID, name: 'Rahul Sharma' },
-  ];
-
-  novDates.forEach((d, idx) => {
-    const id = `wd-nov-${idx + 1}`;
-    waterDeliveriesStore.set(id, {
-      id,
-      roomId: DEMO_ROOM_ID,
-      deliveryDate: d.date,
-      deliveryTime: d.time,
-      pricePaise: 4000,
-      recordedByUserId: d.by,
-      recordedByName: d.name,
-      expensePeriod: '2026-11',
-      idempotencyKey: `idem-nov-wd-${idx + 1}`,
-      deletedAt: null,
-      createdAt: `${d.date}T${d.time}:00.000Z`,
-    });
-  });
-})();
-
-// -------------------------------------------------------------
-// VALIDATION SCHEMAS
-// -------------------------------------------------------------
-const updateServiceConfigSchema = z.object({
+const configSchema = z.object({
   serviceType: z.enum(['water', 'cleaner']),
-  pricePaise: z.number().int().positive('Price must be a positive integer in paise'),
-  effectiveFrom: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'effectiveFrom must be YYYY-MM-DD'),
+  pricePaise: z.number().int().min(0, "Price can't be negative").max(100_000_000, 'Price is too large'),
+  effectiveFrom: date,
 });
 
-const recordWaterDeliverySchema = z.object({
-  deliveryDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'deliveryDate must be YYYY-MM-DD').optional(),
-  deliveryTime: z.string().regex(/^\d{2}:\d{2}(:\d{2})?$/, 'deliveryTime must be HH:MM').optional(),
-  pricePaise: z.number().int().positive().optional(),
-  idempotencyKey: z.string().min(1, 'Idempotency key is required'),
+const deliverySchema = z.object({ deliveryDate: date.optional(), deliveryTime: time.optional(), idempotencyKey });
+
+const bulkSchema = z.object({
+  entries: z.array(z.object({ deliveryDate: date, deliveryTime: time })).min(1, 'Add at least one delivery').max(50, 'Add up to 50 deliveries at a time'),
+  idempotencyKey,
 });
 
-const bulkWaterDeliverySchema = z.object({
-  entries: z.array(
-    z.object({
-      deliveryDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'deliveryDate must be YYYY-MM-DD'),
-      deliveryTime: z.string().regex(/^\d{2}:\d{2}(:\d{2})?$/, 'deliveryTime must be HH:MM').optional(),
-    })
-  ).min(1, 'At least one delivery entry required'),
-  idempotencyKey: z.string().min(1, 'Idempotency key is required'),
+const services = new Hono<AppEnv>();
+
+async function activePrices(db: Db, roomId: string) {
+  const today = istToday();
+  return {
+    waterPricePaise: await servicePrice(db, roomId, 'water', today),
+    cleanerPricePaise: await servicePrice(db, roomId, 'cleaner', today),
+  };
+}
+
+services.get('/:roomId/services/configs', async (c) => {
+  const { room } = await requireRoom(c);
+  const db = c.get('db');
+  const rows = await db
+    .select({ config: schema.serviceConfigs, setByName: schema.users.name })
+    .from(schema.serviceConfigs)
+    .innerJoin(schema.users, eq(schema.users.id, schema.serviceConfigs.setByUserId))
+    .where(eq(schema.serviceConfigs.roomId, room.id))
+    .orderBy(desc(schema.serviceConfigs.effectiveFrom), desc(schema.serviceConfigs.createdAt));
+  return c.json({ activePrices: await activePrices(db, room.id), configs: rows.map((r) => ({ ...r.config, setByName: r.setByName })) });
 });
 
-// -------------------------------------------------------------
-// HONO ROUTER
-// -------------------------------------------------------------
-const services = new Hono<{ Variables: { user: AuthUser } }>();
-
-services.use('*', authMiddleware);
-
-// -------------------------------------------------------------
-// GET /api/rooms/:roomId/services/configs
-// Get active service prices and configuration history
-// -------------------------------------------------------------
-services.get('/:roomId/services/configs', (c) => {
-  const user = c.get('user');
-  const roomId = c.req.param('roomId');
-
-  const access = checkRoomAccess(roomId, user.id);
-  if (!access.allowed) {
-    return c.json({ error: access.error }, 403);
-  }
-
-  const allConfigs = Array.from(serviceConfigsStore.values())
-    .filter((sc) => sc.roomId === roomId)
-    .sort((a, b) => b.effectiveFrom.localeCompare(a.effectiveFrom));
-
-  const activeWaterPricePaise = getActiveServicePrice(roomId, 'water');
-  const activeCleanerPricePaise = getActiveServicePrice(roomId, 'cleaner');
-
-  return c.json({
-    activePrices: {
-      waterPricePaise: activeWaterPricePaise,
-      cleanerPricePaise: activeCleanerPricePaise,
-    },
-    configs: allConfigs,
-  });
-});
-
-// -------------------------------------------------------------
-// PUT /api/rooms/:roomId/services/configs
-// Update service price configuration (Admin only)
-// -------------------------------------------------------------
 services.put('/:roomId/services/configs', async (c) => {
+  const { room } = await requireRoom(c, { write: true, role: 'admin', action: 'set service prices' });
+  const input = await parseBody(c, configSchema);
   const user = c.get('user');
-  const roomId = c.req.param('roomId');
-
-  const access = checkRoomAccess(roomId, user.id);
-  if (!access.allowed) {
-    return c.json({ error: access.error }, 403);
-  }
-
-  const room = access.room!;
-  if (user.id !== room.adminId) {
-    return c.json({ error: 'Forbidden: only the room admin can update service prices' }, 403);
-  }
-
-  const body = await c.req.json().catch(() => null);
-  const parseResult = updateServiceConfigSchema.safeParse(body);
-  if (!parseResult.success) {
-    return c.json({ error: 'Validation failed', details: parseResult.error.flatten().fieldErrors }, 400);
-  }
-
-  const data = parseResult.data;
-  const now = new Date().toISOString();
-  const id = crypto.randomUUID();
-
-  const newConfig: ServiceConfigRecord = {
-    id,
-    roomId,
-    serviceType: data.serviceType,
-    pricePaise: data.pricePaise,
-    effectiveFrom: data.effectiveFrom,
-    setByUserId: user.id,
-    setByName: user.name,
-    createdAt: now,
-  };
-
-  serviceConfigsStore.set(id, newConfig);
-
-  logActivity(roomId, user.id, 'service_price_updated', {
-    serviceType: data.serviceType,
-    pricePaise: data.pricePaise,
-    effectiveFrom: data.effectiveFrom,
-    updatedBy: user.name,
+  await c.get('db').transaction(async (tx) => {
+    await lockOpenRoom(tx, room.id);
+    const [config] = await tx.insert(schema.serviceConfigs).values({ ...input, roomId: room.id, setByUserId: user.id }).returning();
+    await logActivity(tx, { roomId: room.id, userId: user.id, action: 'service_price_updated', entityType: 'water', entityId: config.id, details: input });
   });
-
-  return c.json({ success: true, config: newConfig });
+  return c.json({ activePrices: await activePrices(c.get('db'), room.id) });
 });
 
-// -------------------------------------------------------------
-// GET /api/rooms/:roomId/water-deliveries
-// List water deliveries for a given month or date
-// -------------------------------------------------------------
-services.get('/:roomId/water-deliveries', (c) => {
-  const user = c.get('user');
-  const roomId = c.req.param('roomId');
-  const period = c.req.query('period'); // YYYY-MM
-  const date = c.req.query('date');     // YYYY-MM-DD
+type Delivery = typeof schema.waterDeliveries.$inferSelect;
 
-  const access = checkRoomAccess(roomId, user.id);
-  if (!access.allowed) {
-    return c.json({ error: access.error }, 403);
-  }
+async function deliveryViews(db: Db, roomId: string, rows: Delivery[]) {
+  const names = nameMap(await listMembers(db, roomId));
+  return rows.map((d) => ({
+    id: d.id,
+    roomId: d.roomId,
+    deliveryDate: d.deliveryDate,
+    deliveryTime: d.deliveryTime,
+    pricePaise: d.pricePaise,
+    recordedByUserId: d.recordedByUserId,
+    recordedByName: names.get(d.recordedByUserId) ?? 'Former roommate',
+    expensePeriod: d.expensePeriod,
+    settlementPeriod: d.settlementPeriod,
+    isSettled: d.settlementId !== null,
+    createdAt: d.createdAt.toISOString(),
+  }));
+}
 
-  let list = Array.from(waterDeliveriesStore.values()).filter(
-    (wd) => wd.roomId === roomId && wd.deletedAt === null
-  );
-
-  if (period) {
-    list = list.filter((wd) => wd.expensePeriod === period);
-  }
-
-  if (date) {
-    list = list.filter((wd) => wd.deliveryDate === date);
-  }
-
-  // Sort descending by deliveryDate and deliveryTime
-  list.sort((a, b) => {
-    const dDiff = b.deliveryDate.localeCompare(a.deliveryDate);
-    if (dDiff !== 0) return dDiff;
-    return b.deliveryTime.localeCompare(a.deliveryTime);
-  });
-
-  const totalDeliveriesPricePaise = list.reduce((sum, item) => sum + item.pricePaise, 0);
-  const activeWaterPricePaise = getActiveServicePrice(roomId, 'water');
-
+services.get('/:roomId/water-deliveries', async (c) => {
+  const { room } = await requireRoom(c);
+  const db = c.get('db');
+  const { period, date: onDate } = c.req.query();
+  if (onDate && !isValidDate(onDate)) throw new ApiError(400, 'Enter a valid date');
+  const rows = await db
+    .select()
+    .from(schema.waterDeliveries)
+    .where(
+      and(
+        eq(schema.waterDeliveries.roomId, room.id),
+        isNull(schema.waterDeliveries.deletedAt),
+        period ? eq(schema.waterDeliveries.expensePeriod, period) : undefined,
+        onDate ? eq(schema.waterDeliveries.deliveryDate, onDate) : undefined
+      )
+    )
+    .orderBy(desc(schema.waterDeliveries.deliveryDate), desc(schema.waterDeliveries.deliveryTime));
   return c.json({
-    deliveries: list,
-    count: list.length,
-    totalDeliveriesPricePaise,
-    activeWaterPricePaise,
+    deliveries: await deliveryViews(db, room.id, rows),
+    count: rows.length,
+    totalPaise: rows.reduce((sum, d) => sum + d.pricePaise, 0),
   });
 });
 
-// -------------------------------------------------------------
-// POST /api/rooms/:roomId/water-deliveries
-// Record water delivery (Quick-tap or backdated)
-// Validates: deliveryDate <= today IST (no future dates)
-// -------------------------------------------------------------
-services.post('/:roomId/water-deliveries', async (c) => {
-  const user = c.get('user');
-  const roomId = c.req.param('roomId');
-
-  const access = checkRoomAccess(roomId, user.id);
-  if (!access.allowed) {
-    return c.json({ error: access.error }, 403);
+async function insertDelivery(tx: Db, room: Room, user: AuthUser, entry: { deliveryDate: string; deliveryTime: string }, key: string) {
+  const now = `${istToday()}T${istTime()}`;
+  if (`${entry.deliveryDate}T${entry.deliveryTime}` > now) throw new ApiError(400, "Deliveries can't be in the future");
+  const pricePaise = await servicePrice(tx, room.id, 'water', entry.deliveryDate);
+  if (pricePaise === null) {
+    throw new ApiError(400, `No water price is set for ${entry.deliveryDate}. The admin can set one in Service prices.`);
   }
-
-  const body = await c.req.json().catch(() => null);
-  const parseResult = recordWaterDeliverySchema.safeParse(body);
-  if (!parseResult.success) {
-    return c.json({ error: 'Validation failed', details: parseResult.error.flatten().fieldErrors }, 400);
-  }
-
-  const data = parseResult.data;
-
-  // Idempotency check
-  if (waterIdempotencyKeyMap.has(data.idempotencyKey)) {
-    const existingId = waterIdempotencyKeyMap.get(data.idempotencyKey)!;
-    const existingDelivery = waterDeliveriesStore.get(existingId);
-    if (existingDelivery && existingDelivery.deletedAt === null) {
-      return c.json({ success: true, delivery: existingDelivery, idempotent: true }, 200);
-    }
-  }
-
-  // Current time in IST (UTC + 5:30)
-  const now = new Date();
-  const istOffsetMs = 5.5 * 60 * 60 * 1000;
-  const istDateObj = new Date(now.getTime() + istOffsetMs);
-  const currentISTDate = istDateObj.toISOString().substring(0, 10);
-  const currentISTTime = istDateObj.toISOString().substring(11, 16);
-
-  const deliveryDate = data.deliveryDate || currentISTDate;
-  const deliveryTime = data.deliveryTime || currentISTTime;
-
-  // RULE: Future delivery entries are not allowed
-  if (deliveryDate > currentISTDate) {
-    return c.json({ error: 'Future delivery dates are not allowed' }, 400);
-  }
-
-  const expensePeriod = deliveryDate.substring(0, 7);
-  const pricePaise = data.pricePaise || getActiveServicePrice(roomId, 'water', deliveryDate);
-  const id = crypto.randomUUID();
-
-  const newDelivery: WaterDeliveryRecord = {
-    id,
-    roomId,
-    deliveryDate,
-    deliveryTime,
-    pricePaise,
-    recordedByUserId: user.id,
-    recordedByName: user.name,
-    expensePeriod,
-    idempotencyKey: data.idempotencyKey,
-    deletedAt: null,
-    createdAt: now.toISOString(),
-  };
-
-  waterDeliveriesStore.set(id, newDelivery);
-  waterIdempotencyKeyMap.set(data.idempotencyKey, id);
-
-  logActivity(roomId, user.id, 'water_delivery_recorded', {
-    deliveryId: id,
-    deliveryDate,
-    deliveryTime,
-    pricePaise,
-    recordedBy: user.name,
-  });
-
-  // Broadcast push notification
-  notifyWaterDeliveryLogged(roomId, newDelivery, user);
-
-  return c.json({ success: true, delivery: newDelivery }, 201);
-});
-
-// -------------------------------------------------------------
-// POST /api/rooms/:roomId/water-deliveries/bulk
-// Record multiple backdated deliveries in one operation
-// -------------------------------------------------------------
-services.post('/:roomId/water-deliveries/bulk', async (c) => {
-  const user = c.get('user');
-  const roomId = c.req.param('roomId');
-
-  const access = checkRoomAccess(roomId, user.id);
-  if (!access.allowed) {
-    return c.json({ error: access.error }, 403);
-  }
-
-  const body = await c.req.json().catch(() => null);
-  const parseResult = bulkWaterDeliverySchema.safeParse(body);
-  if (!parseResult.success) {
-    return c.json({ error: 'Validation failed', details: parseResult.error.flatten().fieldErrors }, 400);
-  }
-
-  const data = parseResult.data;
-  const now = new Date();
-  const istOffsetMs = 5.5 * 60 * 60 * 1000;
-  const currentISTDate = new Date(now.getTime() + istOffsetMs).toISOString().substring(0, 10);
-
-  // Validate no future dates
-  for (const entry of data.entries) {
-    if (entry.deliveryDate > currentISTDate) {
-      return c.json({ error: `Future delivery date '${entry.deliveryDate}' is not allowed` }, 400);
-    }
-  }
-
-  const createdDeliveries: WaterDeliveryRecord[] = [];
-
-  for (let i = 0; i < data.entries.length; i++) {
-    const entry = data.entries[i];
-    const id = crypto.randomUUID();
-    const deliveryTime = entry.deliveryTime || '10:00';
-    const pricePaise = getActiveServicePrice(roomId, 'water', entry.deliveryDate);
-    const itemKey = `${data.idempotencyKey}-${i}`;
-
-    const newDelivery: WaterDeliveryRecord = {
-      id,
-      roomId,
-      deliveryDate: entry.deliveryDate,
-      deliveryTime,
+  const expensePeriod = entry.deliveryDate.slice(0, 7);
+  const [delivery] = await tx
+    .insert(schema.waterDeliveries)
+    .values({
+      ...entry,
+      roomId: room.id,
       pricePaise,
       recordedByUserId: user.id,
-      recordedByName: user.name,
-      expensePeriod: entry.deliveryDate.substring(0, 7),
-      idempotencyKey: itemKey,
-      deletedAt: null,
-      createdAt: now.toISOString(),
-    };
+      expensePeriod,
+      settlementPeriod: await settlementPeriodFor(tx, room, expensePeriod),
+      idempotencyKey: key,
+    })
+    .returning();
+  return delivery;
+}
 
-    waterDeliveriesStore.set(id, newDelivery);
-    createdDeliveries.push(newDelivery);
-  }
+async function findByKey(tx: Db, roomId: string, key: string): Promise<Delivery | undefined> {
+  const [row] = await tx
+    .select()
+    .from(schema.waterDeliveries)
+    .where(and(eq(schema.waterDeliveries.roomId, roomId), eq(schema.waterDeliveries.idempotencyKey, key)));
+  return row;
+}
 
-  logActivity(roomId, user.id, 'water_deliveries_bulk_recorded', {
-    count: createdDeliveries.length,
-    recordedBy: user.name,
+services.post('/:roomId/water-deliveries', async (c) => {
+  const { room } = await requireRoom(c, { write: true });
+  const input = await parseBody(c, deliverySchema);
+  const user = c.get('user');
+  const db = c.get('db');
+  const result = await db.transaction(async (tx) => {
+    await lockOpenRoom(tx, room.id);
+    const repeat = await findByKey(tx, room.id, input.idempotencyKey);
+    if (repeat) return { delivery: repeat, created: false, push: [] };
+
+    const entry = { deliveryDate: input.deliveryDate ?? istToday(), deliveryTime: input.deliveryTime ?? istTime() };
+    const delivery = await insertDelivery(tx, room, user, entry, input.idempotencyKey);
+    await logActivity(tx, {
+      roomId: room.id,
+      userId: user.id,
+      action: 'water_delivery_recorded',
+      entityType: 'water',
+      entityId: delivery.id,
+      details: { ...entry, pricePaise: delivery.pricePaise },
+    });
+    const push = await createNotifications(tx, room, user, {
+      event: 'water_delivery_logged',
+      title: 'Water delivered',
+      body: `${user.name} logged a delivery, ${formatPaise(delivery.pricePaise)}`,
+      url: '/water-delivery',
+    });
+    return { delivery, created: true, push };
   });
-
-  return c.json({ success: true, count: createdDeliveries.length, deliveries: createdDeliveries }, 201);
+  runInBackground(c, sendPush(result.push));
+  const [delivery] = await deliveryViews(db, room.id, [result.delivery]);
+  return c.json({ delivery }, result.created ? 201 : 200);
 });
 
-// -------------------------------------------------------------
-// DELETE /api/rooms/:roomId/water-deliveries/:deliveryId
-// Soft delete / undo a water delivery entry
-// -------------------------------------------------------------
-services.delete('/:roomId/water-deliveries/:deliveryId', (c) => {
+services.post('/:roomId/water-deliveries/bulk', async (c) => {
+  const { room } = await requireRoom(c, { write: true });
+  const input = await parseBody(c, bulkSchema);
   const user = c.get('user');
-  const roomId = c.req.param('roomId');
-  const deliveryId = c.req.param('deliveryId');
-
-  const access = checkRoomAccess(roomId, user.id);
-  if (!access.allowed) {
-    return c.json({ error: access.error }, 403);
-  }
-
-  const delivery = waterDeliveriesStore.get(deliveryId);
-  if (!delivery || delivery.roomId !== roomId || delivery.deletedAt !== null) {
-    return c.json({ error: 'Water delivery record not found' }, 404);
-  }
-
-  delivery.deletedAt = new Date().toISOString();
-
-  logActivity(roomId, user.id, 'water_delivery_deleted', {
-    deliveryId,
-    deliveryDate: delivery.deliveryDate,
-    deletedBy: user.name,
+  const count = await c.get('db').transaction(async (tx) => {
+    await lockOpenRoom(tx, room.id);
+    if (await findByKey(tx, room.id, `${input.idempotencyKey}:0`)) return 0;
+    for (const [index, entry] of input.entries.entries()) {
+      await insertDelivery(tx, room, user, entry, `${input.idempotencyKey}:${index}`);
+    }
+    await logActivity(tx, {
+      roomId: room.id,
+      userId: user.id,
+      action: 'water_deliveries_bulk_recorded',
+      entityType: 'water',
+      details: { count: input.entries.length, entries: input.entries },
+    });
+    return input.entries.length;
   });
+  return c.json({ success: true, count }, count > 0 ? 201 : 200);
+});
 
-  return c.json({ success: true, message: 'Water delivery removed' });
+services.delete('/:roomId/water-deliveries/:deliveryId', async (c) => {
+  const { room } = await requireRoom(c, { write: true });
+  const deliveryId = idParam(c, 'deliveryId', 'Delivery');
+  const user = c.get('user');
+  await c.get('db').transaction(async (tx) => {
+    await lockOpenRoom(tx, room.id);
+    const [delivery] = await tx
+      .update(schema.waterDeliveries)
+      .set({ deletedAt: new Date() })
+      .where(and(eq(schema.waterDeliveries.id, deliveryId), eq(schema.waterDeliveries.roomId, room.id), isNull(schema.waterDeliveries.deletedAt)))
+      .returning();
+    if (!delivery) throw new ApiError(404, 'Delivery not found');
+    await adjustForDeletedDelivery(tx, room, user, delivery);
+    await logActivity(tx, {
+      roomId: room.id,
+      userId: user.id,
+      action: 'water_delivery_deleted',
+      entityType: 'water',
+      entityId: deliveryId,
+      details: { deliveryDate: delivery.deliveryDate, deliveryTime: delivery.deliveryTime, pricePaise: delivery.pricePaise },
+    });
+  });
+  return c.json({ success: true });
 });
 
 export default services;

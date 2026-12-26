@@ -1,174 +1,64 @@
+import { and, desc, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
 import { Hono } from 'hono';
-import { authMiddleware, getAuthUser } from '../middleware/auth';
-import {
-  registerPushToken,
-  getPushToken,
-  notificationHistoryStore,
-  sendRoomNotification,
-  NotificationEventType,
-} from '../services/notification-service';
-import { roomsStore, membersStore } from './rooms';
+import { z } from 'zod';
+import { schema } from '../db';
+import { parseBody, type AppEnv } from '../lib/http';
+import { isExpoPushToken } from '../services/notification-service';
+import { requireRoom } from '../services/room-service';
 
-const notifications = new Hono();
+/** Mounted at /api/users */
+export const users = new Hono<AppEnv>();
 
-// Notification routes require authentication
-notifications.use('/token', authMiddleware);
-notifications.use('/rooms/:roomId/notifications', authMiddleware);
-notifications.use('/rooms/:roomId/notifications/*', authMiddleware);
-
-/**
- * POST /api/notifications/token
- * Register or update the authenticated user's Expo Push Token
- */
-notifications.post('/token', async (c) => {
-  const user = getAuthUser(c);
-  if (!user) {
-    return c.json({ error: 'Unauthorized' }, 401);
-  }
-
-  const body = await c.req.json().catch(() => ({}));
-  const token = body.token;
-
-  if (!token || typeof token !== 'string') {
-    return c.json({ error: 'Token is required and must be a string' }, 400);
-  }
-
-  registerPushToken(user.id, token);
-
-  return c.json({
-    success: true,
-    message: 'Push token successfully registered',
-    userId: user.id,
-    token,
-  });
+users.put('/push-token', async (c) => {
+  const { token } = await parseBody(c, z.object({ token: z.string().max(200).refine(isExpoPushToken, 'Not an Expo push token') }));
+  const userId = c.get('user').id;
+  const db = c.get('db');
+  // A phone belongs to whoever signed in last.
+  await db.update(schema.users).set({ pushToken: null }).where(and(eq(schema.users.pushToken, token), ne(schema.users.id, userId)));
+  await db.update(schema.users).set({ pushToken: token }).where(eq(schema.users.id, userId));
+  return c.json({ success: true });
 });
 
-/**
- * GET /api/notifications/token
- * Retrieve current registered push token for the user
- */
-notifications.get('/token', async (c) => {
-  const user = getAuthUser(c);
-  if (!user) {
-    return c.json({ error: 'Unauthorized' }, 401);
-  }
+const notifications = new Hono<AppEnv>();
 
-  const token = getPushToken(user.id);
+notifications.get('/:roomId/notifications', async (c) => {
+  const { room } = await requireRoom(c);
+  const db = c.get('db');
+  const mine = and(eq(schema.notifications.roomId, room.id), eq(schema.notifications.recipientUserId, c.get('user').id));
+  const rows = await db.select().from(schema.notifications).where(mine).orderBy(desc(schema.notifications.createdAt)).limit(50);
+  const [unread] = await db.select({ count: sql<string>`count(*)` }).from(schema.notifications).where(and(mine, isNull(schema.notifications.readAt)));
   return c.json({
-    userId: user.id,
-    token: token || null,
-  });
-});
-
-/**
- * GET /api/rooms/:roomId/notifications
- * Get room activity notification history for the user
- */
-notifications.get('/rooms/:roomId/notifications', async (c) => {
-  const user = getAuthUser(c);
-  if (!user) {
-    return c.json({ error: 'Unauthorized' }, 401);
-  }
-
-  const roomId = c.req.param('roomId');
-  const room = roomsStore.get(roomId);
-  if (!room) {
-    return c.json({ error: 'Room not found' }, 404);
-  }
-
-  // Check room membership
-  const member = Array.from(membersStore.values()).find(
-    (m) => m.roomId === roomId && m.userId === user.id && m.status === 'active'
-  );
-  if (!member) {
-    return c.json({ error: 'Forbidden: you are not an active member of this room' }, 403);
-  }
-
-  // Filter notifications relevant to this room and user
-  const userNotifs = notificationHistoryStore.filter(
-    (n) =>
-      n.roomId === roomId &&
-      (n.recipientUserId === user.id || n.recipientUserId === 'all' || n.senderUserId === user.id)
-  );
-
-  return c.json({
-    notifications: userNotifs.slice(0, 50),
-    total: userNotifs.length,
+    notifications: rows.map((n) => ({
+      id: n.id,
+      eventType: n.eventType,
+      title: n.title,
+      body: n.body,
+      url: n.url,
+      read: n.readAt !== null,
+      createdAt: n.createdAt.toISOString(),
+    })),
+    unreadCount: Number(unread.count),
     notificationsEnabled: room.notificationsEnabled,
   });
 });
 
-/**
- * POST /api/rooms/:roomId/notifications/test
- * Fire a test push notification across any of the 7 event types
- */
-notifications.post('/rooms/:roomId/notifications/test', async (c) => {
-  const user = getAuthUser(c);
-  if (!user) {
-    return c.json({ error: 'Unauthorized' }, 401);
-  }
-
-  const roomId = c.req.param('roomId');
-  const room = roomsStore.get(roomId);
-  if (!room) {
-    return c.json({ error: 'Room not found' }, 404);
-  }
-
-  const body = await c.req.json().catch(() => ({}));
-  const eventType: NotificationEventType = body.eventType || 'expense_created';
-
-  const titles: Record<NotificationEventType, string> = {
-    expense_created: 'New Expense Added',
-    expense_updated: 'Expense Updated',
-    expense_deleted: 'Expense Deleted',
-    settlement_finalized: 'Settlement Finalized 🔒',
-    payment_sent: 'Payment Sent — Awaiting Confirmation',
-    payment_confirmed: 'Payment Confirmed! 🎉',
-    payment_reversed: 'Payment Reversed ⚠️',
-    water_delivery_logged: 'Water Can Delivered 💧',
-  };
-
-  const bodies: Record<NotificationEventType, string> = {
-    expense_created: `${user.name} added Blinkit Groceries: ₹2,450`,
-    expense_updated: `${user.name} updated Wi-Fi Bill: ₹1,199`,
-    expense_deleted: `${user.name} removed expense: Bisleri Water`,
-    settlement_finalized: 'November 2026 settlement locked (₹34,749 total). Check your share.',
-    payment_sent: `${user.name} sent payment of ₹4,250. Please confirm.`,
-    payment_confirmed: `${user.name} confirmed your payment of ₹4,250.`,
-    payment_reversed: 'Payment of ₹4,250 reversed: "Bank transfer failed"',
-    water_delivery_logged: `${user.name} logged 1 water can delivery (₹40).`,
-  };
-
-  const urls: Record<NotificationEventType, string> = {
-    expense_created: '/(tabs)/expenses',
-    expense_updated: '/(tabs)/expenses',
-    expense_deleted: '/(tabs)/expenses',
-    settlement_finalized: '/statement-detail',
-    payment_sent: '/collector-confirmations',
-    payment_confirmed: '/payment-history',
-    payment_reversed: '/payment-history',
-    water_delivery_logged: '/water-delivery',
-  };
-
-  const result = await sendRoomNotification({
-    roomId,
-    senderUserId: body.includeSender ? undefined : user.id,
-    targetUserId: body.targetUserId,
-    eventType,
-    title: body.title || titles[eventType],
-    body: body.body || bodies[eventType],
-    data: {
-      eventType,
-      roomId,
-      url: body.url || urls[eventType],
-      test: true,
-    },
-  });
-
-  return c.json({
-    success: true,
-    ...result,
-  });
+/** Marks the given notifications as read, or all of them when no ids are sent. */
+notifications.post('/:roomId/notifications/read', async (c) => {
+  const { room } = await requireRoom(c);
+  const { ids } = await parseBody(c, z.object({ ids: z.array(z.string().uuid()).max(100).optional() }));
+  await c
+    .get('db')
+    .update(schema.notifications)
+    .set({ readAt: new Date() })
+    .where(
+      and(
+        eq(schema.notifications.roomId, room.id),
+        eq(schema.notifications.recipientUserId, c.get('user').id),
+        isNull(schema.notifications.readAt),
+        ids ? inArray(schema.notifications.id, ids) : undefined
+      )
+    );
+  return c.json({ success: true });
 });
 
 export default notifications;
