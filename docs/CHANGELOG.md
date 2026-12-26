@@ -2,7 +2,7 @@
 
 All notable changes to this project will be documented in this file.
 
-## [2.0.0] — not released yet
+## [2.0.0] — API released 2026-12-26, app not released yet
 
 ### Security
 - **Signing in now checks the password.** Before, any password opened an account stored in Postgres.

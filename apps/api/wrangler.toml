@@ -11,3 +11,7 @@ ENVIRONMENT = "production"
 [env.staging]
 name = "pg-expense-manager-api-staging"
 vars = { ENVIRONMENT = "staging" }
+
+# Version 1.0 ran a daily job. An empty list removes it from Cloudflare.
+[triggers]
+crons = []
