@@ -1,0 +1,100 @@
+# Builds the Android app with EAS and publishes the APK as a GitHub release.
+#
+# The tag picks the channel:
+#   v1.1.0-dev.1    Development
+#   v1.1.0-beta.1   Beta
+#   v1.1.0          Stable, shown as "Latest"
+#
+# Needs a repository secret named EXPO_TOKEN. See docs/DEPLOYMENT.md.
+name: Android release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: New version, such as v1.1.0-beta.1
+        required: true
+
+permissions:
+  contents: write # to create the release
+
+concurrency:
+  group: android-release
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Read the version
+        id: version
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: |
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(dev|beta)\.[0-9]+)?$ ]]; then
+            echo "::error::'$TAG' is not a valid version. Use v1.1.0, v1.1.0-beta.1 or v1.1.0-dev.1."
+            exit 1
+          fi
+          if [[ -z "$EXPO_TOKEN" ]]; then
+            echo "::error::Add the EXPO_TOKEN repository secret first. See docs/DEPLOYMENT.md."
+            exit 1
+          fi
+          case "$TAG" in
+            *-dev.*) channel=Development; flags='--prerelease' ;;
+            *-beta.*) channel=Beta; flags='--prerelease' ;;
+            *) channel=Stable; flags='--latest' ;;
+          esac
+          {
+            echo "name=${TAG#v}"
+            echo "channel=$channel"
+            echo "flags=$flags"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/*/package-lock.json
+
+      - name: Test the API
+        working-directory: apps/api
+        run: npm ci && npm run typecheck && npm test
+
+      - name: Check the app
+        working-directory: apps/mobile
+        run: npm ci && npm run typecheck && npm run lint
+
+      - name: Build the APK
+        id: build
+        working-directory: apps/mobile
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          VERSION: ${{ steps.version.outputs.name }}
+        run: |
+          jq --arg version "$VERSION" '.expo.version = $version' app.json > app.tmp && mv app.tmp app.json
+          npx --yes eas-cli@latest build --platform android --profile github --non-interactive --json > build.json
+          url=$(jq -r '.[0].artifacts.applicationArchiveUrl // empty' build.json)
+          if [[ -z "$url" ]]; then
+            echo "::error::EAS did not return an APK."
+            exit 1
+          fi
+          curl --fail --location --retry 3 --output "$RUNNER_TEMP/pg-expense-manager.apk" "$url"
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHANNEL: ${{ steps.version.outputs.channel }}
+          FLAGS: ${{ steps.version.outputs.flags }}
+        run: |
+          # The file name never changes, so links to the latest stable APK keep working.
+          gh release create "$TAG" "$RUNNER_TEMP/pg-expense-manager.apk" \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "${TAG#v} ($CHANNEL)" --generate-notes $FLAGS

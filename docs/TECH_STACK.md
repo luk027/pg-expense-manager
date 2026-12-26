@@ -26,8 +26,8 @@ What the code uses today. [PG_Expense_Manager_Tech_Stack.md](PG_Expense_Manager_
 | Motion | Reanimated |
 | Icons, font | Material Community Icons, Google Sans |
 | Storage | expo-secure-store on phones, AsyncStorage on the web |
-| Builds | EAS Build |
+| Builds | EAS Build. GitHub Actions publishes APKs |
 
 ## Planned but not used
 
-Better Auth, Hyperdrive, NativeWind, Turborepo, pnpm, `@pg/shared`, Sentry and GitHub Actions appear in the original plan. None of them are in the project.
+Better Auth, Hyperdrive, NativeWind, Turborepo, pnpm, `@pg/shared` and Sentry appear in the original plan. None of them are in the project.

@@ -1,6 +1,7 @@
+import Constants from 'expo-constants';
 import { useRouter } from 'expo-router';
 import { StyleSheet, View } from 'react-native';
-import { Avatar, Banner, Button, Group, IconBadge, IconButton, ListItem, Pill, Screen } from '../../components/ui';
+import { Avatar, Banner, Button, Group, IconBadge, IconButton, ListItem, Pill, Screen, Text } from '../../components/ui';
 import { useAuth } from '../../context/AuthContext';
 import { useFeedback } from '../../context/FeedbackContext';
 import { useAction } from '../../hooks/useAction';
@@ -109,6 +110,9 @@ export default function RoomScreen() {
         {!isClosed ? <ListItem title="Leave room" leading={<IconBadge name="exit-run" tone="danger" />} destructive onPress={() => void askLeave()} trailing={null} /> : null}
         <ListItem title="Sign out" subtitle={user?.email} leading={<IconBadge name="logout" />} onPress={() => void logout()} trailing={null} />
       </Group>
+      <Text variant="caption" tone="muted" align="center">
+        Version {Constants.expoConfig?.version}
+      </Text>
     </Screen>
   );
 }

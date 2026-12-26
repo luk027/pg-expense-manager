@@ -38,6 +38,30 @@ Run EAS from `apps/mobile`. `eas.json` sets the API address for each profile. Th
 
 This version adds native modules, so it needs a new build. An over-the-air update is not enough.
 
+## 4. APK downloads on GitHub
+
+Pushing a version tag builds the app and publishes the APK on the [releases page](https://github.com/luk027/pg-expense-manager/releases). The tag decides the channel:
+
+| Tag | Channel | For |
+|---|---|---|
+| `v1.1.0-dev.1` | Development | Trying unfinished work |
+| `v1.1.0-beta.1` | Beta | Testing with roommates before a release |
+| `v1.1.0` | Stable | Everyone. Shown as "Latest" |
+
+```bash
+git tag v1.1.0-beta.1
+git push origin v1.1.0-beta.1
+```
+
+The latest stable APK is always at <https://github.com/luk027/pg-expense-manager/releases/latest/download/pg-expense-manager.apk>.
+
+**Set up once:** create an access token at <https://expo.dev/settings/access-tokens>, then add it to the repository under Settings > Secrets and variables > Actions as `EXPO_TOKEN`.
+
+- The repository is public, so anyone can download these APKs.
+- All channels use the live API and database, and install over each other. There is one app on the phone at a time.
+- Each release uses one EAS build from the Expo plan.
+- The tests run first. If they fail, nothing is published.
+
 ## Settings
 
 | Where | Name | Purpose |

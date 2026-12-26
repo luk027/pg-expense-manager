@@ -21,6 +21,6 @@ An earlier version of this page said all phases were complete. The 1.0 API kept 
 
 - Password reset by email
 - Limit on repeated sign-in attempts
-- GitHub Actions checks for each app
+- GitHub Actions checks on every pull request
 - Error reporting such as Sentry
 - Automated app tests

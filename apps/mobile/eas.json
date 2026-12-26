@@ -25,6 +25,16 @@
         "EXPO_PUBLIC_API_URL": "https://pg-expense-manager-api.luqman-gohil-pro.workers.dev"
       }
     },
+    "github": {
+      "distribution": "internal",
+      "autoIncrement": true,
+      "android": {
+        "buildType": "apk"
+      },
+      "env": {
+        "EXPO_PUBLIC_API_URL": "https://pg-expense-manager-api.luqman-gohil-pro.workers.dev"
+      }
+    },
     "production": {
       "distribution": "store",
       "channel": "production",
