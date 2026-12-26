@@ -6,7 +6,7 @@ All notable changes to this project will be documented in this file.
 
 ### Security
 - **Signing in now checks the password.** Before, any password opened an account stored in Postgres.
-- Removed two built-in tokens that signed anyone in as a demo user, including on the live API.
+- Removed all demo accounts, demo sign-in buttons and two built-in demo tokens.
 - Reports, rent history and the close check now require room membership.
 
 ### Fixed
@@ -26,7 +26,7 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 - Leaving a room, withdrawing a join request, paying back credits, and recording payments from people who moved out.
-- `npm run dev:local`: the API with demo data and no database.
+- `npm run dev:local`: the API on an empty in-memory database.
 
 ### Removed
 - The daily Cloudflare cron, which had no code behind it, and the `env.production` Worker, which deployed to an address the app never used.

@@ -22,7 +22,7 @@ Tests call the real routes on an in-process Postgres with the real migrations. T
 cd apps/mobile && npm run typecheck && npm run lint && npm run doctor
 ```
 
-There are no automated app tests yet. To try it with demo data, run `npm run api:local` from the root.
+There are no automated app tests yet. To try it without touching the real database, run `npm run api:local` from the root and create an account.
 
 ## Check on a real phone before each release
 

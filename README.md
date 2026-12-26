@@ -14,18 +14,18 @@ The two apps are separate projects. Each has its own `package.json`, lockfile an
 
 ```bash
 npm run install:all
-npm run api:local     # terminal 1: API with demo data on port 8787
+npm run api:local     # terminal 1: API with an empty database on port 8787
 npm run mobile        # terminal 2: Expo dev server
 ```
 
-Set `EXPO_PUBLIC_API_URL` in `apps/mobile/.env` to an address your phone can reach, such as `http://192.168.1.20:8787`. Sign in as `rahul@example.com` with `password123`.
+Set `EXPO_PUBLIC_API_URL` in `apps/mobile/.env` to an address your phone can reach, such as `http://192.168.1.20:8787`. Then create an account in the app. Everything is erased when the API stops.
 
 ## Shortcuts
 
 | Command | Does |
 |---|---|
 | `npm run api` | API using the database in `apps/api/.env` |
-| `npm run api:local` | API with an in-memory database and demo data |
+| `npm run api:local` | API with an empty in-memory database |
 | `npm run mobile` | Expo dev server |
 | `npm run test:api` | API tests |
 | `npm run typecheck` | Typecheck both apps |

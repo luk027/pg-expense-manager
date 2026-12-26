@@ -4,7 +4,7 @@ Hono on Cloudflare Workers, Drizzle ORM and Neon Postgres.
 
 ```bash
 npm install
-npm run dev:local          # in-memory Postgres with demo data, no setup
+npm run dev:local          # empty in-memory Postgres, no setup
 cp .env.example .env       # then set DATABASE_URL
 npm run dev                # Node server using that database
 npm test                   # uses an in-memory Postgres, never your database
@@ -17,7 +17,7 @@ npm run typecheck
 | `src/routes` | One file per area. Checks input and permissions, runs the transaction |
 | `src/services` | Rules shared by routes. `settlement-engine.ts` is pure maths; `settlement-service.ts` reads and saves |
 | `src/db` | Schema and migrations |
-| `src/local` | Local database and demo data. Not part of the deployed Worker |
+| `src/local` | Database for tests and `dev:local`. Not part of the deployed Worker |
 
 ## Rules to keep
 
