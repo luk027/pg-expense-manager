@@ -65,10 +65,10 @@ PG Expense Manager is a mobile application designed for people living together i
 
 ## 7. Key Design Decisions (from PRD Feedback)
 
-These decisions were raised during PRD review and must be resolved before building the settlement engine:
+These decisions were raised during PRD review. The code follows them:
 
 ### 7.1 Money Flow Model
-All net balances flow through the rent collector. The collector reimburses roommates who paid shared expenses. Roommate-to-roommate direct payments are **not** supported in v1.
+All net balances flow through the rent collector. The collector reimburses roommates who are in credit, or the credit carries to their next settlement. Roommate-to-roommate direct payments are **not** supported in v1.
 
 ### 7.2 Finalized Settlement Edits
 After finalization, any expense edit creates an **adjustment line** carried into the next settlement. Finalized totals are never changed retroactively.
@@ -92,6 +92,3 @@ All money is stored as **integer paise** (1 ₹ = 100 paise). Leftover paise fro
 ### 7.7 Timezone
 All times are **IST (Asia/Kolkata)**. The "no future entries" rule and settlement dates use IST.
 
----
-
-> **Status:** Awaiting your review and approval of these design decisions before development begins.

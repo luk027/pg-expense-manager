@@ -1,24 +1,16 @@
-# PG Expense Manager — UI/UX Design
+# UI/UX design
 
-## 1. Design System
+## 1. Design system
 
-The app follows a **calm fintech** design direction — clean, trustworthy, numbers-first.
+Material 3 Expressive, the style of current Android versions, in the brand blue. It looks the same on Android and iOS and follows the phone's light or dark mode. [The first design guide](PG%20Expense%20Manager%20UI%20Design%20Guide.md) is kept for its principles; where it differs, this file is right.
 
-See the existing [UI Design Guide](PG%20Expense%20Manager%20UI%20Design%20Guide.md) for complete design tokens, cross-platform best practices, and component specifications.
+1. **One loud element.** The blue balance card. Lime appears only on its pay button and in the app icon.
+2. **Grouped surfaces.** Related rows sit 3px apart with large outer corners. No borders or shadows.
+3. **Shape shows touch.** Buttons change shape when pressed. This is off when the phone asks for reduced motion.
+4. **Colour means something.** Green is settled, red is owed, amber is waiting. Always with an icon and a word.
+5. **Say it in words.** "You owe ₹4,200", not "-₹4,200".
 
-### Key Principles
-1. One consistent look on iOS and Android.
-2. Numbers are the hero — big, tabular, high-contrast amounts.
-3. Colour means something — blue for actions, green for settled, red for owed, amber for pending.
-4. Soft elevation, not heavy borders.
-5. Minimum 48dp tap targets, 16px screen padding, 8-point spacing grid.
-
-### Design Tokens
-Single source of truth in `tokens.ts`:
-- **Colors:** bg, surface, surfaceMuted, border, ink, inkSecondary, primary, success, danger, warning, accent
-- **Spacing:** xs(4), sm(8), md(12), lg(16), xl(24), xxl(32)
-- **Radius:** sm(8), md(12), lg(16), pill(999)
-- **Typography:** display(32), title(20), body(16), label(14), caption(12)
+Tokens are in `apps/mobile/lib/tokens.ts` and components in `apps/mobile/components/ui`. Every text and background pair meets WCAG AA contrast in both themes. Touch targets are at least 48dp, except filter chips, which are 40dp with extra touch area.
 
 ## 2. Navigation Structure
 
@@ -26,7 +18,7 @@ Single source of truth in `tokens.ts`:
 
 ```
 ┌──────┬──────────┬──────────┬────────────┬──────┐
-│ Home │ Calendar │ Expenses │ Settlement │ Room │
+│ Home │ Calendar │ Expenses │   Settle   │ Room │
 └──────┴──────────┴──────────┴────────────┴──────┘
 ```
 
@@ -35,7 +27,7 @@ Single source of truth in `tokens.ts`:
 ### Auth Flow
 - **Login Screen** — Email + password, link to register
 - **Register Screen** — Name, email, password
-- **Onboarding** — Create room or join via invite link
+- **Welcome** — Create a room or join with an invite, or wait for approval
 
 ### Home Tab
 - Greeting with room name
@@ -45,7 +37,7 @@ Single source of truth in `tokens.ts`:
 - Quick actions: Add Expense, Water Delivery, Payments, Report
 
 ### Calendar Tab
-- Monthly grid with category-colored dots
+- Monthly grid. Days with spending are filled and show the amount
 - Horizontal filter chip row
 - Selected date's expenses listed below
 - Water shows "2 deliveries, ₹80"
@@ -77,24 +69,11 @@ Single source of truth in `tokens.ts`:
 - **Confirm Payment** — Collector confirms receipt
 - **Invite Roommate** — Generate and share invite link
 
-## 4. Component Library (Build First)
+## 4. Components
 
-| Component | Purpose |
-|---|---|
-| `Card` | Surface, border, platform shadow |
-| `Button` | Primary, secondary, destructive, disabled, loading |
-| `Badge` | Status pills: icon + text (settled, owes, awaiting, collector) |
-| `Amount` | Tabular Indian-grouped currency with semantic color |
-| `Input` | Text input with label, error state |
-| `Select` | Dropdown / picker |
-| `DatePicker` | Platform-appropriate date selection |
-| `BottomSheet` | Gesture-friendly modal |
-| `EmptyState` | Illustration + message + action |
-| `LoadingSkeleton` | Shimmer placeholder |
-| `ErrorState` | Error message + retry |
-| `PullToRefresh` | Pull-to-refresh wrapper |
-| `Avatar` | User avatar with fallback initials |
-| `StatusPill` | Payment/settlement status indicator |
+`Screen`, `Group`, `ListItem`, `Card`, `DataRow`, `Button`, `IconButton`, `Chips`, `Segmented`, `MonthSwitcher`, `TextField`, `AmountField`, `DateField`, `TimeField`, `SwitchRow`, `Pill`, `Avatar`, `Banner`, `EmptyState`, `Skeleton`, `QueryView` and `ProgressBar`. Snackbars and dialogs come from `useFeedback()`.
+
+Charts use one colour, because they show amounts rather than categories.
 
 ## 5. States to Design
 

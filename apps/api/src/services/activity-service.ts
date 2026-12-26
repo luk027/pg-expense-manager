@@ -44,11 +44,12 @@ export function describeActivity(action: string, actor: string, d: Record<string
     case 'payment_sent':
       return { title: `Sent ${money(d.amountPaise)}`, description: `By ${methodName(d.method)}, waiting for ${d.collector}`, deepLink: '/payment-history' };
     case 'payment_confirmed':
+      if (d.isPayback) return { title: `Paid back ${money(d.amountPaise)}`, description: `To ${d.payer}, by ${methodName(d.method)}`, deepLink: '/payment-history' };
       return { title: `Confirmed ${money(d.amountPaise)}`, description: `From ${d.payer}, by ${methodName(d.method)}`, deepLink: '/payment-history' };
     case 'payment_cancelled':
       return { title: `Cancelled a payment of ${money(d.amountPaise)}`, description: 'Before it was confirmed', deepLink: '/payment-history' };
     case 'payment_reversed':
-      return { title: `Reversed ${money(d.amountPaise)}`, description: `From ${d.payer}. Reason: ${d.reason}`, deepLink: '/payment-history' };
+      return { title: `Reversed ${money(d.amountPaise)}`, description: `${d.isPayback ? 'Paid back to' : 'From'} ${d.payer}. Reason: ${d.reason}`, deepLink: '/payment-history' };
     case 'landlord_payment_recorded':
       return { title: `Paid landlord ${money(d.amountPaise)}`, description: `${month(d.period)} rent, by ${methodName(d.method)}`, deepLink: '/payment-history' };
     case 'settlement_finalized':

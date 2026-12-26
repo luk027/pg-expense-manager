@@ -1,177 +1,66 @@
-import React from 'react';
-import {
-  Text,
-  Pressable,
-  StyleSheet,
-  ActivityIndicator,
-  ViewStyle,
-  TextStyle,
-  View,
-  StyleProp,
-} from 'react-native';
-import { colors, radius, space } from '../../lib/tokens';
+import { ActivityIndicator, StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
+import { useTheme } from '../../lib/theme';
+import { MIN_TOUCH, radius, space } from '../../lib/tokens';
+import { Icon, type IconName } from './Icon';
+import { Text } from './Text';
+import { Touchable } from './Touchable';
 
 export interface ButtonProps {
   title: string;
   onPress: () => void;
-  variant?: 'primary' | 'secondary' | 'destructive' | 'outline' | 'ghost';
-  size?: 'sm' | 'md' | 'lg';
+  /** Use one `filled` button per screen. `accent` is only for the balance card. */
+  variant?: 'filled' | 'tonal' | 'text' | 'danger' | 'accent' | 'onHero';
+  size?: 'md' | 'lg';
+  icon?: IconName;
   disabled?: boolean;
   loading?: boolean;
-  icon?: React.ReactNode;
   style?: StyleProp<ViewStyle>;
-  textStyle?: StyleProp<TextStyle>;
 }
 
-export function Button({
-  title,
-  onPress,
-  variant = 'primary',
-  size = 'md',
-  disabled = false,
-  loading = false,
-  icon,
-  style,
-  textStyle,
-}: ButtonProps) {
-  const isInteractive = !disabled && !loading;
+export function Button({ title, onPress, variant = 'filled', size = 'md', icon, disabled = false, loading = false, style }: ButtonProps) {
+  const { colors } = useTheme();
+  const looks = {
+    filled: { background: colors.primary, foreground: colors.onPrimary },
+    tonal: { background: colors.secondarySoft, foreground: colors.onSecondarySoft },
+    text: { background: 'transparent', foreground: colors.primary },
+    danger: { background: colors.dangerSoft, foreground: colors.onDangerSoft },
+    accent: { background: colors.accent, foreground: colors.onAccent },
+    onHero: { background: 'rgba(255, 255, 255, 0.16)', foreground: colors.onHero },
+  }[variant];
+  const inactive = disabled && !loading;
+  const foreground = inactive ? colors.textMuted : looks.foreground;
+  const height = size === 'lg' ? 56 : MIN_TOUCH;
 
   return (
-    <Pressable
-      onPress={isInteractive ? onPress : undefined}
-      style={({ pressed }) => [
-        btnStyles.base,
-        btnStyles[variant],
-        btnStyles[size],
-        disabled && btnStyles.disabled,
-        pressed && isInteractive && btnStyles[`${variant}Pressed` as keyof typeof btnStyles],
+    <Touchable
+      corner={height / 2}
+      pressedCorner={radius.md}
+      onPress={onPress}
+      disabled={disabled || loading}
+      aria-busy={loading}
+      accessibilityLabel={title}
+      style={[
+        styles.base,
+        { minHeight: height, paddingHorizontal: variant === 'text' ? space.lg : space.xl, backgroundColor: inactive && variant !== 'text' ? colors.field : looks.background },
         style,
       ]}
-      accessibilityRole="button"
-      accessibilityState={{ disabled: !isInteractive }}
     >
       {loading ? (
-        <ActivityIndicator
-          size="small"
-          color={variant === 'outline' || variant === 'ghost' ? colors.primary : '#FFFFFF'}
-        />
+        <ActivityIndicator color={foreground} />
       ) : (
-        <View style={btnStyles.contentRow}>
-          {icon && <View style={btnStyles.iconWrapper}>{icon}</View>}
-          <Text
-            style={[
-              textStyles.base,
-              textStyles[variant],
-              textStyles[size],
-              disabled && textStyles.disabled,
-              textStyle,
-            ]}
-          >
+        <View style={styles.row}>
+          {icon && <Icon name={icon} size={20} color={foreground} />}
+          <Text variant={size === 'lg' ? 'subtitle' : 'label'} style={[styles.label, { color: foreground }]}>
             {title}
           </Text>
         </View>
       )}
-    </Pressable>
+    </Touchable>
   );
 }
 
-const btnStyles = StyleSheet.create({
-  base: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderRadius: radius.md,
-  },
-  contentRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  iconWrapper: {
-    marginRight: space.xs + 2,
-  },
-  primary: {
-    backgroundColor: colors.primary,
-  },
-  primaryPressed: {
-    backgroundColor: colors.primaryPressed,
-  },
-  secondary: {
-    backgroundColor: colors.primarySoft,
-  },
-  secondaryPressed: {
-    backgroundColor: '#E0E7FF',
-  },
-  destructive: {
-    backgroundColor: colors.danger,
-  },
-  destructivePressed: {
-    backgroundColor: '#912018',
-  },
-  outline: {
-    backgroundColor: 'transparent',
-    borderColor: colors.border,
-    borderWidth: 1,
-  },
-  outlinePressed: {
-    backgroundColor: colors.surfaceMuted,
-  },
-  ghost: {
-    backgroundColor: 'transparent',
-  },
-  ghostPressed: {
-    backgroundColor: colors.surfaceMuted,
-  },
-  sm: {
-    paddingHorizontal: space.md,
-    paddingVertical: space.xs + 2,
-    minHeight: 36,
-  },
-  md: {
-    paddingHorizontal: space.lg,
-    paddingVertical: space.sm + 2,
-    minHeight: 48,
-  },
-  lg: {
-    paddingHorizontal: space.xl,
-    paddingVertical: space.md,
-    minHeight: 54,
-  },
-  disabled: {
-    opacity: 0.5,
-  },
-});
-
-const textStyles = StyleSheet.create({
-  base: {
-    fontWeight: '700',
-    textAlign: 'center',
-  },
-  primary: {
-    color: '#FFFFFF',
-  },
-  secondary: {
-    color: colors.primary,
-  },
-  destructive: {
-    color: '#FFFFFF',
-  },
-  outline: {
-    color: colors.ink,
-  },
-  ghost: {
-    color: colors.primary,
-  },
-  sm: {
-    fontSize: 12,
-  },
-  md: {
-    fontSize: 14,
-  },
-  lg: {
-    fontSize: 16,
-  },
-  disabled: {
-    color: colors.inkTertiary,
-  },
+const styles = StyleSheet.create({
+  base: { alignItems: 'center', justifyContent: 'center', paddingVertical: space.sm },
+  row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: space.sm },
+  label: { flexShrink: 1, textAlign: 'center' },
 });

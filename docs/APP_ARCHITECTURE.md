@@ -1,149 +1,49 @@
-# PG Expense Manager — Application Architecture
-
-## 1. High-Level Architecture
+# Application architecture
 
 ```
-┌─────────────────────────────────────────────────────────┐
-│                    Mobile App (Expo)                      │
-│  React Native + Expo Router + TanStack Query + NativeWind │
-│  ┌──────────┐ ┌──────────┐ ┌──────────┐ ┌────────────┐  │
-│  │   Home   │ │ Calendar │ │ Expenses │ │ Settlement │  │
-│  └──────────┘ └──────────┘ └──────────┘ └────────────┘  │
-│  ┌──────────┐                                            │
-│  │   Room   │                                            │
-│  └──────────┘                                            │
-└──────────────────────┬──────────────────────────────────┘
-                       │ HTTPS (Hono RPC)
-                       ▼
-┌─────────────────────────────────────────────────────────┐
-│              Cloudflare Workers (API)                     │
-│  Hono v4 + Zod + Better Auth + Expo Push                 │
-│  ┌────────┐ ┌──────────┐ ┌───────────┐ ┌─────────────┐ │
-│  │  Auth  │ │  Rooms   │ │ Expenses  │ │ Settlements │ │
-│  └────────┘ └──────────┘ └───────────┘ └─────────────┘ │
-│  ┌────────────┐ ┌───────────┐ ┌──────────────────────┐  │
-│  │  Payments  │ │ Services  │ │ Notifications/Cron   │  │
-│  └────────────┘ └───────────┘ └──────────────────────┘  │
-└──────────────────────┬──────────────────────────────────┘
-                       │ TCP via Hyperdrive
-                       ▼
-┌─────────────────────────────────────────────────────────┐
-│                 Neon PostgreSQL                           │
-│  Drizzle ORM + drizzle-kit migrations                    │
-│  ┌────────┐ ┌────────┐ ┌────────────┐ ┌──────────────┐ │
-│  │ Users  │ │ Rooms  │ │  Expenses  │ │ Settlements  │ │
-│  └────────┘ └────────┘ └────────────┘ └──────────────┘ │
-│  ┌────────────┐ ┌───────────┐ ┌──────────────────────┐  │
-│  │  Payments  │ │ Services  │ │  Activity Log        │  │
-│  └────────────┘ └───────────┘ └──────────────────────┘  │
-└─────────────────────────────────────────────────────────┘
+Expo app  ──HTTPS + bearer token──▶  Hono API on Cloudflare Workers  ──TCP──▶  Neon Postgres
+    ▲                                              │
+    └──────────── Expo push service ◀──────────────┘
 ```
 
-## 2. Monorepo Structure
+## Two separate projects
 
-```
-pg-expense-manager/
-├── apps/
-│   ├── mobile/                 # Expo React Native app
-│   │   ├── app/                # Expo Router file-based routes
-│   │   │   ├── (tabs)/         # Tab navigation group
-│   │   │   │   ├── index.tsx           # Home
-│   │   │   │   ├── calendar.tsx        # Calendar
-│   │   │   │   ├── expenses.tsx        # Expenses
-│   │   │   │   ├── settlement.tsx      # Settlement
-│   │   │   │   └── room.tsx            # Room
-│   │   │   ├── (auth)/         # Auth screens
-│   │   │   │   ├── login.tsx
-│   │   │   │   └── register.tsx
-│   │   │   ├── (modals)/       # Modal screens
-│   │   │   │   ├── add-expense.tsx
-│   │   │   │   ├── payment.tsx
-│   │   │   │   └── water-delivery.tsx
-│   │   │   └── _layout.tsx     # Root layout
-│   │   ├── components/         # Shared UI components
-│   │   │   ├── ui/             # Base: Card, Button, Badge, Amount
-│   │   │   ├── forms/          # Form components
-│   │   │   └── screens/        # Screen-specific components
-│   │   ├── hooks/              # Custom React hooks
-│   │   ├── lib/                # Utilities, API client, tokens
-│   │   ├── stores/             # Local state (if needed)
-│   │   └── assets/             # Images, fonts
-│   │
-│   └── api/                    # Cloudflare Workers API
-│       ├── src/
-│       │   ├── routes/         # Hono route handlers
-│       │   │   ├── auth.ts
-│       │   │   ├── rooms.ts
-│       │   │   ├── expenses.ts
-│       │   │   ├── settlements.ts
-│       │   │   ├── payments.ts
-│       │   │   ├── services.ts
-│       │   │   └── notifications.ts
-│       │   ├── middleware/      # Auth, validation, error handling
-│       │   ├── services/       # Business logic layer
-│       │   │   ├── settlement-engine.ts  # Core settlement logic
-│       │   │   ├── expense-service.ts
-│       │   │   ├── payment-service.ts
-│       │   │   └── notification-service.ts
-│       │   ├── db/             # Database layer
-│       │   │   ├── schema.ts   # Drizzle schema
-│       │   │   ├── migrations/ # drizzle-kit migrations
-│       │   │   └── index.ts    # DB connection
-│       │   └── index.ts        # Hono app entry point
-│       ├── wrangler.toml       # Workers config
-│       └── vitest.config.ts
-│
-├── packages/
-│   └── shared/                 # @pg/shared
-│       ├── src/
-│       │   ├── schemas/        # Zod schemas (validation)
-│       │   ├── types/          # TypeScript types
-│       │   ├── constants/      # Shared constants
-│       │   └── utils/          # Shared utilities (money formatting, etc.)
-│       └── package.json
-│
-├── docs/                       # Project documentation
-├── turbo.json                  # Turborepo config
-├── pnpm-workspace.yaml         # pnpm workspace config
-├── package.json                # Root package.json
-└── tsconfig.base.json          # Shared TypeScript config
-```
+`apps/api` and `apps/mobile` share a Git repository and nothing else. Each installs, tests and deploys on its own. There is no workspace, shared package or build tool above them. The contract between them is [API_DOCUMENTATION.md](API_DOCUMENTATION.md); the app's copy of the response types is `apps/mobile/lib/types.ts`.
 
-## 3. Data Flow
+See [apps/api/README.md](../apps/api/README.md) and [apps/mobile/README.md](../apps/mobile/README.md) for folder layouts.
 
-### Adding an Expense
-1. User fills the add-expense form (validated by Zod schema from `@pg/shared`).
-2. TanStack Query mutation sends the request via Hono RPC client.
-3. Workers API validates input (same Zod schema), checks permissions.
-4. Within a **database transaction**: expense is inserted, shares calculated, activity log entry created.
-5. Push notification sent to all roommates.
-6. Optimistic update on client; refetch on confirmation.
+## API
 
-### Monthly Settlement Flow
-1. Settlement engine calculates: current rent + previous month expenses + carried-forward items.
-2. Each roommate's share computed (integer paise, deterministic rounding).
-3. Roommate reviews and finalizes settlement.
-4. Payment workflow: mark sent → collector confirms → recorded.
-5. Landlord payment tracked separately.
+- **One database connection per request.** Workers can't use a socket opened by another request. Node (`npm run dev`) shares a pool.
+- **Room lock.** Every change to money or membership locks the room row first, so two people can't finalize, pay or edit at the same moment and end up with wrong totals.
+- **Audit log.** The activity entry is written in the same transaction as the change.
+- **Push messages** go out after the transaction commits. A failed push never fails the action.
+- **Errors** are `{ "error": "message" }`, written to be shown to the user.
 
-### Water Delivery Recording
-1. Roommate taps "Water Delivery" (optimistic update with undo).
-2. Server records with idempotency key to prevent duplicates.
-3. All roommates see the delivery in real-time (via refetch + push notification).
+## Sign-in
 
-## 4. Authentication Flow
+Passwords are hashed with bcrypt. Signing in returns a random token; the database stores only its SHA-256 hash, valid for 90 days. The app keeps the token in the phone's secure storage and sends it as `Authorization: Bearer`.
 
-1. User registers/logs in via Better Auth (email + password for v1).
-2. Session token stored securely on device.
-3. All API calls include the session token.
-4. Better Auth Expo plugin handles native vs. web session differences.
+## How settlements work
 
-## 5. Key Design Patterns
+The settlement for month **M** contains:
 
-- **Service Layer** — Business logic lives in `services/`, not in route handlers.
-- **Repository Pattern** — Database queries abstracted behind typed functions.
-- **Transaction Boundaries** — All multi-step operations use interactive Postgres transactions.
-- **Soft Deletes** — `deleted_at` column; queries filter by default.
-- **Append-Only Audit** — The `activity_log` table is insert-only; entries are never modified or deleted.
-- **Optimistic Updates** — TanStack Query mutations update UI immediately; rollback on error.
-- **Idempotency** — Water delivery and payment operations use idempotency keys.
+| Part | Split between |
+|---|---|
+| Rent for M | Everyone who lived there at any time in M |
+| Expenses, water and cleaning of M-1 | Everyone living there at the end of M-1 |
+| Unpaid balances and credits from earlier | The person they belong to |
+| Corrections to settled items | The people in the original split |
+
+- An item stores both the month it belongs to (`expense_period`) and the settlement that collects it (`settlement_period`). A late bill moves to the next settlement that is still open.
+- Until it is finalized, a settlement is calculated on every read. Finalizing saves the statement and each person's amount for good.
+- Editing or deleting a settled item adds a correction for the difference to the next open settlement.
+- Water and cleaning have no payer. The collector collects them with the rent and pays the supplier.
+- "Settle right away" creates a separate settlement for that one expense. It can be edited freely until someone pays.
+- An unpaid balance moves to the next settlement when that one is finalized, and can no longer be paid on the old one. A payment waiting for confirmation stays where it is.
+- A credit is cleared when the collector records paying it back, or it carries over.
+
+## App
+
+- TanStack Query holds server data. It refreshes when the app returns to the front, when a push arrives, and after every change.
+- Expo Router's protected routes decide which screens exist: signed out, signed in without a room, or in a room.

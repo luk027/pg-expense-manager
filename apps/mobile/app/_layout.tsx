@@ -1,105 +1,138 @@
-import React, { useEffect } from 'react';
-import { Stack, useRouter, useSegments } from 'expo-router';
+import { QueryClientProvider } from '@tanstack/react-query';
+import { useFonts } from 'expo-font';
+import * as Linking from 'expo-linking';
+import { Stack } from 'expo-router';
+import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
+import * as SystemUI from 'expo-system-ui';
+import { useEffect } from 'react';
+import { StyleSheet, View } from 'react-native';
+import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
-import { View, ActivityIndicator, StyleSheet } from 'react-native';
+import { NotificationBridge } from '../components/NotificationBridge';
+import { Button, EmptyState } from '../components/ui';
 import { AuthProvider, useAuth } from '../context/AuthContext';
-import { RoomProvider } from '../context/RoomContext';
-import { ExpenseProvider } from '../context/ExpenseContext';
-import { SettlementProvider } from '../context/SettlementContext';
-import { PaymentProvider } from '../context/PaymentContext';
-import { WaterServiceProvider } from '../context/WaterServiceContext';
-import { NotificationProvider } from '../context/NotificationContext';
-import { ReportProvider } from '../context/ReportContext';
-import { ActivityProvider } from '../context/ActivityContext';
-import { colors } from '../lib/tokens';
+import { FeedbackProvider } from '../context/FeedbackContext';
+import { useRoom } from '../hooks/useRoom';
+import { errorMessage } from '../lib/api';
+import { queryClient } from '../lib/query-client';
+import { pendingInvite } from '../lib/storage';
+import { useTheme } from '../lib/theme';
+import { fonts } from '../lib/tokens';
 
-function NavigationGuard() {
-  const { user, isLoading } = useAuth();
-  const segments = useSegments();
-  const router = useRouter();
+void SplashScreen.preventAutoHideAsync();
 
+export default function RootLayout() {
+  const [fontsLoaded, fontError] = useFonts({
+    [fonts.regular]: require('../assets/fonts/GoogleSans-Regular.ttf'),
+    [fonts.medium]: require('../assets/fonts/GoogleSans-Medium.ttf'),
+    [fonts.bold]: require('../assets/fonts/GoogleSans-Bold.ttf'),
+  });
+  if (!fontsLoaded && !fontError) return null;
+
+  return (
+    <GestureHandlerRootView style={styles.fill}>
+      <SafeAreaProvider>
+        <StatusBar style="auto" />
+        <QueryClientProvider client={queryClient}>
+          <AuthProvider>
+            <FeedbackProvider>
+              <Navigator />
+            </FeedbackProvider>
+          </AuthProvider>
+        </QueryClientProvider>
+      </SafeAreaProvider>
+    </GestureHandlerRootView>
+  );
+}
+
+function Navigator() {
+  const { user, isLoading, connectionError, retry, logout } = useAuth();
+  const { query, hasRoom } = useRoom();
+  const { colors } = useTheme();
+  useRememberInvite();
+
+  const isCheckingRoom = user !== null && query.data === undefined;
+  const isReady = !isLoading && (!isCheckingRoom || query.error !== null);
   useEffect(() => {
-    if (isLoading) return;
+    if (isReady) SplashScreen.hide();
+  }, [isReady]);
+  useEffect(() => {
+    void SystemUI.setBackgroundColorAsync(colors.background);
+  }, [colors.background]);
 
-    const inAuthGroup = segments[0] === '(auth)';
+  if (!isReady) return <View style={[styles.fill, { backgroundColor: colors.background }]} />;
 
-    if (!user && !inAuthGroup) {
-      router.replace('/(auth)/login');
-    } else if (user && inAuthGroup) {
-      router.replace('/(tabs)');
-    }
-  }, [user, isLoading, segments]);
-
-  if (isLoading) {
+  const problem = connectionError ?? (isCheckingRoom ? errorMessage(query.error) : null);
+  if (problem) {
     return (
-      <View style={styles.loadingContainer}>
-        <ActivityIndicator size="large" color={colors.primary} />
+      <View style={[styles.fill, styles.center, { backgroundColor: colors.background }]}>
+        <EmptyState
+          icon="cloud-off-outline"
+          title="Can't open your room"
+          message={problem}
+          action={{ label: 'Try again', onPress: () => (connectionError ? retry() : void query.refetch()) }}
+        />
+        <Button title="Sign out" variant="text" onPress={() => void logout()} />
       </View>
     );
   }
 
+  const isSignedIn = user !== null;
   return (
-    <Stack screenOptions={{ headerShown: false }}>
-      <Stack.Screen name="(auth)" options={{ headerShown: false }} />
-      <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
-      <Stack.Screen name="create-room" options={{ presentation: 'modal', headerShown: false }} />
-      <Stack.Screen name="join-room" options={{ presentation: 'modal', headerShown: false }} />
-      <Stack.Screen name="invite-modal" options={{ presentation: 'modal', headerShown: false }} />
-      <Stack.Screen name="add-expense" options={{ presentation: 'modal', headerShown: false }} />
-      <Stack.Screen name="edit-expense" options={{ presentation: 'modal', headerShown: false }} />
-      <Stack.Screen name="expense-detail" options={{ presentation: 'modal', headerShown: false }} />
-      <Stack.Screen name="statement-detail" options={{ presentation: 'modal', headerShown: false }} />
-      <Stack.Screen name="finalize-modal" options={{ presentation: 'modal', headerShown: false }} />
-      <Stack.Screen name="pay-settlement" options={{ presentation: 'modal', headerShown: false }} />
-      <Stack.Screen name="collector-confirmations" options={{ presentation: 'modal', headerShown: false }} />
-      <Stack.Screen name="pay-landlord" options={{ presentation: 'modal', headerShown: false }} />
-      <Stack.Screen name="payment-history" options={{ headerShown: false }} />
-      <Stack.Screen name="water-delivery" options={{ headerShown: false }} />
-      <Stack.Screen name="backdate-water" options={{ presentation: 'modal', headerShown: false }} />
-      <Stack.Screen name="service-config" options={{ presentation: 'modal', headerShown: false }} />
-      <Stack.Screen name="notifications" options={{ presentation: 'modal', headerShown: false }} />
-      <Stack.Screen name="reports" options={{ headerShown: false }} />
-      <Stack.Screen name="activity-history" options={{ headerShown: false }} />
-      <Stack.Screen name="room-settings" options={{ headerShown: false }} />
-      <Stack.Screen name="category-management" options={{ headerShown: false }} />
-      <Stack.Screen name="showcase" options={{ headerShown: false }} />
-    </Stack>
+    <>
+      <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: colors.background } }}>
+        <Stack.Protected guard={isSignedIn && hasRoom}>
+          <Stack.Screen name="(tabs)" />
+          <Stack.Screen name="add-expense" options={slideUp} />
+          <Stack.Screen name="edit-expense" options={slideUp} />
+          <Stack.Screen name="expense-detail" />
+          <Stack.Screen name="statement-detail" />
+          <Stack.Screen name="finalize-modal" options={slideUp} />
+          <Stack.Screen name="pay-settlement" options={slideUp} />
+          <Stack.Screen name="pay-landlord" options={slideUp} />
+          <Stack.Screen name="collector-confirmations" />
+          <Stack.Screen name="payment-history" />
+          <Stack.Screen name="water-delivery" />
+          <Stack.Screen name="backdate-water" options={slideUp} />
+          <Stack.Screen name="service-config" />
+          <Stack.Screen name="reports" />
+          <Stack.Screen name="activity-history" />
+          <Stack.Screen name="notifications" />
+          <Stack.Screen name="room-settings" />
+          <Stack.Screen name="category-management" />
+          <Stack.Screen name="invite-modal" options={slideUp} />
+        </Stack.Protected>
+        <Stack.Protected guard={isSignedIn && !hasRoom}>
+          <Stack.Screen name="welcome" />
+        </Stack.Protected>
+        <Stack.Protected guard={isSignedIn}>
+          <Stack.Screen name="create-room" options={slideUp} />
+          <Stack.Screen name="join-room" options={slideUp} />
+        </Stack.Protected>
+        <Stack.Protected guard={!isSignedIn}>
+          <Stack.Screen name="(auth)" />
+        </Stack.Protected>
+      </Stack>
+      {isSignedIn && <NotificationBridge />}
+    </>
   );
 }
 
-export default function RootLayout() {
-  return (
-    <SafeAreaProvider>
-      <StatusBar style="dark" />
-      <AuthProvider>
-        <RoomProvider>
-          <ExpenseProvider>
-            <SettlementProvider>
-              <PaymentProvider>
-                <WaterServiceProvider>
-                  <NotificationProvider>
-                    <ReportProvider>
-                      <ActivityProvider>
-                        <NavigationGuard />
-                      </ActivityProvider>
-                    </ReportProvider>
-                  </NotificationProvider>
-                </WaterServiceProvider>
-              </PaymentProvider>
-            </SettlementProvider>
-          </ExpenseProvider>
-        </RoomProvider>
-      </AuthProvider>
-    </SafeAreaProvider>
-  );
+const slideUp = { animation: 'slide_from_bottom' as const };
+
+/** Keeps an invite link that was opened before the person signed in. */
+function useRememberInvite() {
+  const url = Linking.useLinkingURL();
+  useEffect(() => {
+    if (!url) return;
+    const { hostname, path, queryParams } = Linking.parse(url);
+    const token = queryParams?.token;
+    if ((hostname === 'join-room' || path === 'join-room') && typeof token === 'string') void pendingInvite.set(token);
+  }, [url]);
 }
 
 const styles = StyleSheet.create({
-  loadingContainer: {
-    flex: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
-    backgroundColor: colors.bg,
-  },
+  fill: { flex: 1 },
+  center: { justifyContent: 'center', alignItems: 'center' },
 });

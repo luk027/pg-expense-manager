@@ -2,7 +2,38 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [2.0.0] — not released yet
+
+### Security
+- **Signing in now checks the password.** Before, any password opened an account stored in Postgres.
+- Removed two built-in tokens that signed anyone in as a demo user, including on the live API.
+- Reports, rent history and the close check now require room membership.
+
+### Fixed
+- Rooms, expenses, settlements, payments and sessions are stored in Postgres. They were kept in memory and lost on every restart.
+- Settlements follow the PRD: this month's rent with last month's expenses. Water and cleaning are included, and rent can't be charged twice.
+- "Settle immediately" expenses are charged. Before, they were left out of every settlement.
+- Unpaid balances and credits carry forward, and edits to settled expenses become corrections.
+- The app no longer shows demo data to real users, or reports success when saving failed.
+- Invite links open the join screen. Months are no longer fixed to October and November 2026.
+
+### Changed
+- `apps/api` and `apps/mobile` are separate projects with their own dependencies.
+- New Material 3 Expressive design with dark mode, date pickers, and app icons.
+- Rent changes apply from their start month. Closed rooms stay readable.
+- Only the collector, not the admin, confirms and reverses payments.
+- Passwords need at least 8 characters.
+
+### Added
+- Leaving a room, withdrawing a join request, paying back credits, and recording payments from people who moved out.
+- `npm run dev:local`: the API with demo data and no database.
+
+### Removed
+- The daily Cloudflare cron, which had no code behind it, and the `env.production` Worker, which deployed to an address the app never used.
+
+## [1.0.0] — original development log
+
+> These entries are kept as written. Several features they describe as complete only worked in memory.
 
 ### Phase 21 — Deployment & Release
 **Date:** 2026-11-22

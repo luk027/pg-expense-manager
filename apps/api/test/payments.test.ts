@@ -81,6 +81,28 @@ describe('payments', () => {
     expect((await room.pay(asha, { payerUserId: bala.id })).body.payment).toMatchObject({ status: 'confirmed', payerName: 'Bala' });
   });
 
+  it('lets the collector pay back a credit, which then no longer carries over', async () => {
+    setToday('2026-11-05');
+    const room = await api.room(['Asha', 'Bala', 'Chitra'], { rentPaise: 3000, since: '2026-10-01' });
+    const [asha, bala, chitra] = room.people;
+    await room.expense(bala, 'Fridge', 300000, '2026-10-10');
+    const { settlement } = await room.finalize('2026-11');
+    const pay = (who: any, extra: object = {}) =>
+      api.call(who, 'POST', `${room.base}/payments`, { settlementId: settlement.id, method: 'upi', idempotencyKey: key(), ...extra });
+
+    expect((await pay(bala)).status).toBe(400);
+    expect((await pay(chitra, { payerUserId: bala.id })).status).toBe(403);
+    const { payment } = (await pay(asha, { payerUserId: bala.id })).body;
+    expect(payment).toMatchObject({ amountPaise: -199000, status: 'confirmed', payerName: 'Bala' });
+    const balaShare = async () => (await room.settlement('2026-11')).memberShares.find((s: any) => s.userName === 'Bala');
+    expect(await balaShare()).toMatchObject({ remainingPaise: 0, status: 'settled' });
+    expect((await room.settlement('2026-11')).collection.collectedPaise).toBe(0);
+    expect((await pay(asha, { payerUserId: bala.id })).status).toBe(400);
+
+    await api.ok(asha, 'POST', `${room.base}/payments/${payment.id}/reverse`, { reason: 'Sent twice' });
+    expect(await balaShare()).toMatchObject({ remainingPaise: -199000, status: 'credit' });
+  });
+
   it('tracks rent paid to the landlord and stops at the full rent', async () => {
     const room = await finalizedRoom();
     const [asha, bala] = room.people;

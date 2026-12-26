@@ -7,13 +7,7 @@
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "scheme": "pgexpense",
-    "userInterfaceStyle": "light",
-    "newArchEnabled": true,
-    "splash": {
-      "image": "./assets/splash-icon.png",
-      "resizeMode": "contain",
-      "backgroundColor": "#F7F8FA"
-    },
+    "userInterfaceStyle": "automatic",
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "com.luk027.pgexpensemanager"
@@ -22,8 +16,10 @@
       "package": "com.luk027.pgexpensemanager",
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
-        "backgroundColor": "#F7F8FA"
-      }
+        "monochromeImage": "./assets/android-icon-monochrome.png",
+        "backgroundColor": "#2F54EB"
+      },
+      "predictiveBackGestureEnabled": true
     },
     "web": {
       "favicon": "./assets/favicon.png",
@@ -33,13 +29,34 @@
       "expo-router",
       "expo-secure-store",
       "expo-font",
-      "expo-splash-screen",
-      "@react-native-community/datetimepicker"
+      [
+        "expo-splash-screen",
+        {
+          "backgroundColor": "#EEF0F8",
+          "image": "./assets/splash-icon.png",
+          "imageWidth": 120,
+          "dark": {
+            "backgroundColor": "#0F111A",
+            "image": "./assets/splash-icon.png"
+          }
+        }
+      ],
+      [
+        "expo-notifications",
+        {
+          "icon": "./assets/notification-icon.png",
+          "color": "#2F54EB",
+          "defaultChannel": "default"
+        }
+      ],
+      "@react-native-community/datetimepicker",
+      "expo-system-ui"
     ],
     "extra": {
       "eas": {
         "projectId": "15dd7e1a-bd43-4d39-94a8-79171de39d6f"
       }
-    }
+    },
+    "backgroundColor": "#EEF0F8"
   }
 }

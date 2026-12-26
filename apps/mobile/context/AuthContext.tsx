@@ -1,184 +1,86 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { api, ApiError, setApiToken, setSignedOutHandler } from '../lib/api';
+import { queryClient } from '../lib/query-client';
+import { tokenStorage } from '../lib/storage';
+import type { User } from '../lib/types';
 
-export interface User {
-  id: string;
-  email: string;
-  name: string;
-  avatarUrl?: string | null;
-  createdAt?: string;
-}
-
-interface AuthContextType {
+interface AuthContextValue {
   user: User | null;
-  token: string | null;
+  /** True until a saved session has been checked. */
   isLoading: boolean;
-  login: (email: string, password: string) => Promise<{ success: boolean; error?: string }>;
-  register: (name: string, email: string, password: string) => Promise<{ success: boolean; error?: string }>;
+  /** Set when a saved session exists but the server can't be reached to check it. */
+  connectionError: string | null;
+  retry: () => void;
+  login: (email: string, password: string) => Promise<void>;
+  register: (name: string, email: string, password: string) => Promise<void>;
   logout: () => Promise<void>;
 }
 
-const AuthContext = createContext<AuthContextType | undefined>(undefined);
-
-const TOKEN_KEY = '@pg_auth_token';
-const USER_KEY = '@pg_auth_user';
-
-const safeSetItem = async (key: string, value: string) => {
-  try {
-    await AsyncStorage.setItem(key, value);
-  } catch (e) {
-    console.warn(`[Storage] Failed to persist ${key}:`, e);
-  }
-};
-
-const safeRemoveItem = async (key: string) => {
-  try {
-    await AsyncStorage.removeItem(key);
-  } catch (e) {
-    console.warn(`[Storage] Failed to remove ${key}:`, e);
-  }
-};
-
-// Automatically detect host IP or use local default
-const API_URL = process.env.EXPO_PUBLIC_API_URL || 'https://pg-expense-manager-api.luqman-gohil-pro.workers.dev';
+const AuthContext = createContext<AuthContextValue | null>(null);
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
-  const [token, setToken] = useState<string | null>(null);
-  const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [isLoading, setIsLoading] = useState(true);
+  const [connectionError, setConnectionError] = useState<string | null>(null);
 
-  // Restore session on app load
-  useEffect(() => {
-    async function restoreSession() {
-      try {
-        const storedToken = await AsyncStorage.getItem(TOKEN_KEY);
-        const storedUser = await AsyncStorage.getItem(USER_KEY);
-
-        if (storedToken && storedUser) {
-          setToken(storedToken);
-          setUser(JSON.parse(storedUser));
-
-          // Silently verify session with API
-          try {
-            const res = await fetch(`${API_URL}/api/auth/session`, {
-              headers: { Authorization: `Bearer ${storedToken}` },
-            });
-            if (res.ok) {
-              const data = await res.json();
-              setUser(data.user);
-              await AsyncStorage.setItem(USER_KEY, JSON.stringify(data.user));
-            }
-          } catch {
-            // Keep cached user if offline
-          }
-        }
-      } catch (err) {
-        console.error('Failed to restore auth session:', err);
-      } finally {
-        setIsLoading(false);
-      }
-    }
-
-    restoreSession();
+  const clearSession = useCallback(async () => {
+    setApiToken(null);
+    setUser(null);
+    queryClient.clear();
+    await tokenStorage.clear();
   }, []);
 
-  const login = async (email: string, password: string) => {
+  const restore = useCallback(async () => {
+    setIsLoading(true);
+    setConnectionError(null);
     try {
-      const res = await fetch(`${API_URL}/api/auth/login`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: email.trim().toLowerCase(), password }),
-      });
-
-      const data = await res.json();
-
-      if (!res.ok) {
-        return { success: false, error: data.error || 'Failed to log in' };
-      }
-
-      setToken(data.token);
-      setUser(data.user);
-      await safeSetItem(TOKEN_KEY, data.token);
-      await safeSetItem(USER_KEY, JSON.stringify(data.user));
-
-      return { success: true };
-    } catch {
-      // Local fallback for testing if API is currently disconnected
-      if (
-        (email.toLowerCase() === 'rahul@pgexpense.com' || email.toLowerCase() === 'aman@pgexpense.com') &&
-        password === 'password123'
-      ) {
-        const isRahul = email.toLowerCase().includes('rahul');
-        const fallbackUser: User = {
-          id: isRahul
-            ? 'u1111111-1111-1111-1111-111111111111'
-            : 'u2222222-2222-2222-2222-222222222222',
-          email,
-          name: isRahul ? 'Rahul Sharma' : 'Aman Verma',
-        };
-        const fallbackToken = isRahul ? 'pg_mock_token_offline' : 'pg_mock_token_offline_aman';
-        setToken(fallbackToken);
-        setUser(fallbackUser);
-        await safeSetItem(TOKEN_KEY, fallbackToken);
-        await safeSetItem(USER_KEY, JSON.stringify(fallbackUser));
-        return { success: true };
-      }
-      return { success: false, error: 'Network error: could not connect to server' };
-    }
-  };
-
-  const register = async (name: string, email: string, password: string) => {
-    try {
-      const res = await fetch(`${API_URL}/api/auth/register`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: name.trim(), email: email.trim().toLowerCase(), password }),
-      });
-
-      const data = await res.json();
-
-      if (!res.ok) {
-        return { success: false, error: data.error || 'Registration failed' };
-      }
-
-      setToken(data.token);
-      setUser(data.user);
-      await safeSetItem(TOKEN_KEY, data.token);
-      await safeSetItem(USER_KEY, JSON.stringify(data.user));
-
-      return { success: true };
-    } catch {
-      return { success: false, error: 'Network error: could not connect to server' };
-    }
-  };
-
-  const logout = async () => {
-    try {
-      if (token) {
-        fetch(`${API_URL}/api/auth/logout`, {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${token}` },
-        }).catch(() => {});
-      }
+      const token = await tokenStorage.get();
+      if (!token) return;
+      setApiToken(token);
+      setUser((await api.get<{ user: User }>('/auth/session')).user);
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) await clearSession();
+      else setConnectionError(error instanceof ApiError ? error.message : 'Could not open your saved session.');
     } finally {
-      setToken(null);
-      setUser(null);
-      await safeRemoveItem(TOKEN_KEY);
-      await safeRemoveItem(USER_KEY);
+      setIsLoading(false);
     }
-  };
+  }, [clearSession]);
 
-  return (
-    <AuthContext.Provider value={{ user, token, isLoading, login, register, logout }}>
-      {children}
-    </AuthContext.Provider>
+  useEffect(() => {
+    setSignedOutHandler(() => void clearSession());
+    void restore();
+  }, [clearSession, restore]);
+
+  const start = useCallback(async (path: string, body: object) => {
+    const session = await api.post<{ token: string; user: User }>(path, body);
+    await tokenStorage.set(session.token);
+    setApiToken(session.token);
+    queryClient.clear();
+    setUser(session.user);
+  }, []);
+
+  const value = useMemo<AuthContextValue>(
+    () => ({
+      user,
+      isLoading,
+      connectionError,
+      retry: () => void restore(),
+      login: (email, password) => start('/auth/login', { email, password }),
+      register: (name, email, password) => start('/auth/register', { name, email, password }),
+      logout: async () => {
+        // Sign out on this phone even if the server can't be reached.
+        await api.post('/auth/logout').catch(() => {});
+        await clearSession();
+      },
+    }),
+    [user, isLoading, connectionError, restore, start, clearSession]
   );
+
+  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
 
-export function useAuth() {
-  const context = useContext(AuthContext);
-  if (!context) {
-    throw new Error('useAuth must be used within an AuthProvider');
-  }
-  return context;
+export function useAuth(): AuthContextValue {
+  const value = useContext(AuthContext);
+  if (!value) throw new Error('useAuth must be used inside AuthProvider');
+  return value;
 }

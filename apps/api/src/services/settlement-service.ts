@@ -354,7 +354,7 @@ async function finalizedView(db: Db, room: Room, settlement: Settlement, finaliz
     statement,
     collection: {
       duePaise: memberShares.reduce((sum, s) => sum + Math.max(s.amountOwedPaise, 0), 0),
-      collectedPaise: memberShares.reduce((sum, s) => sum + s.amountPaidPaise, 0),
+      collectedPaise: memberShares.reduce((sum, s) => sum + Math.max(s.amountPaidPaise, 0), 0),
       pendingPaise: memberShares.reduce((sum, s) => sum + Math.max(s.remainingPaise, 0), 0),
     },
     landlord: await landlordSummary(db, room, settlement.period),

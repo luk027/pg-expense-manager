@@ -17,8 +17,11 @@ const sendPaymentSchema = z.object({
   method,
   idempotencyKey: z.string().min(8, 'Idempotency key is required').max(100),
   /** What the payer saw. Rejected if the balance has changed since. */
-  amountPaise: z.number().int().positive().optional(),
-  /** Only the collector may set this, and only for someone who has left the room. */
+  amountPaise: z.number().int().optional(),
+  /**
+   * Only the collector may set this: to record a payment from someone who has left the room,
+   * or to record paying back a roommate who is in credit.
+   */
   payerUserId: z.string().uuid().optional(),
 });
 
@@ -82,6 +85,7 @@ payments.get('/:roomId/payments', async (c) => {
 /**
  * Marks the full outstanding balance of one settlement as sent.
  * The amount always comes from the settlement, never from the client.
+ * When the balance is a credit, this records the collector paying it back, as a negative amount.
  */
 payments.post('/:roomId/payments', async (c) => {
   const { room } = await requireRoom(c, { write: true });
@@ -89,6 +93,7 @@ payments.post('/:roomId/payments', async (c) => {
   const user = c.get('user');
   const db = c.get('db');
   const payerId = input.payerUserId ?? user.id;
+  const isForSomeoneElse = payerId !== user.id;
 
   const result = await db.transaction(async (tx) => {
     const locked = await lockOpenRoom(tx, room.id);
@@ -105,12 +110,8 @@ payments.post('/:roomId/payments', async (c) => {
     }
 
     const members = await listMembers(tx, room.id);
-    if (payerId !== user.id) {
-      if (locked.collectorId !== user.id) throw new ApiError(403, 'Only the rent collector can record a payment for someone else');
-      if (members.some((m) => m.userId === payerId && m.status === 'active')) {
-        throw new ApiError(400, 'Roommates mark their own payments. You can only record one for someone who has left.');
-      }
-    }
+    const isCollector = locked.collectorId === user.id;
+    if (isForSomeoneElse && !isCollector) throw new ApiError(403, 'Only the rent collector can record a payment for someone else');
 
     const [row] = await tx
       .select({ share: schema.settlementMemberShares, settlement: schema.settlements })
@@ -133,13 +134,18 @@ payments.post('/:roomId/payments', async (c) => {
     if (pending) throw new ApiError(409, 'A payment is already waiting for confirmation');
 
     const amountPaise = row.share.amountOwedPaise - row.share.amountPaidPaise;
-    if (amountPaise <= 0) throw new ApiError(400, 'Nothing is owed for this settlement');
+    const isPayback = amountPaise < 0;
+    if (amountPaise === 0) throw new ApiError(400, 'Nothing is owed for this settlement');
+    if (isPayback && !isCollector) throw new ApiError(400, 'You are in credit. The rent collector records it when they pay you back.');
+    if (!isPayback && isForSomeoneElse && members.some((m) => m.userId === payerId && m.status === 'active')) {
+      throw new ApiError(400, 'Roommates mark their own payments. You can only record one for someone who has left.');
+    }
     if (input.amountPaise !== undefined && input.amountPaise !== amountPaise) {
       throw new ApiError(409, `The amount has changed to ${formatPaise(amountPaise)}. Check it and try again.`, { expectedAmountPaise: amountPaise });
     }
 
     // The collector receives the money, so anything they record needs no second confirmation.
-    const isConfirmed = locked.collectorId === user.id;
+    const isConfirmed = isCollector;
     const now = new Date();
     const [payment] = await tx
       .insert(schema.payments)
@@ -167,12 +173,16 @@ payments.post('/:roomId/payments', async (c) => {
       action: isConfirmed ? 'payment_confirmed' : 'payment_sent',
       entityType: 'payment',
       entityId: payment.id,
-      details: { amountPaise, method: input.method, payer, collector },
+      details: { amountPaise: Math.abs(amountPaise), method: input.method, payer, collector, isPayback },
     });
     const push = await createNotifications(tx, room, user, {
       event: isConfirmed ? 'payment_confirmed' : 'payment_sent',
       title: isConfirmed ? 'Payment recorded' : 'Payment sent',
-      body: isConfirmed ? `${payer} paid ${formatPaise(amountPaise)}` : `${payer} sent ${formatPaise(amountPaise)} to ${collector}`,
+      body: isPayback
+        ? `${collector} paid back ${formatPaise(-amountPaise)} to ${payer}`
+        : isConfirmed
+          ? `${payer} paid ${formatPaise(amountPaise)}`
+          : `${payer} sent ${formatPaise(amountPaise)} to ${collector}`,
       url: isConfirmed ? '/payment-history' : '/collector-confirmations',
     });
     return { paymentId: payment.id, created: true, push };
@@ -216,7 +226,7 @@ async function changePayment(
       action,
       entityType: 'payment',
       entityId: paymentId,
-      details: { amountPaise: payment.amountPaise, method: payment.method, payer, ...details },
+      details: { amountPaise: Math.abs(payment.amountPaise), method: payment.method, payer, isPayback: payment.amountPaise < 0, ...details },
     });
     return notify ? createNotifications(tx, room, user, { ...notify, url: '/payment-history' }) : [];
   });
@@ -261,7 +271,7 @@ payments.post('/:roomId/payments/:paymentId/reverse', async (c) => {
     return {
       action: 'payment_reversed',
       details: { reason },
-      notify: { event: 'payment_reversed', title: 'Payment reversed', body: `${formatPaise(payment.amountPaise)} from ${payer} was reversed: ${reason}` },
+      notify: { event: 'payment_reversed', title: 'Payment reversed', body: `${formatPaise(Math.abs(payment.amountPaise))} ${payment.amountPaise < 0 ? 'paid back to' : 'from'} ${payer} was reversed: ${reason}` },
     };
   });
 });
