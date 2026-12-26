@@ -4,9 +4,9 @@ import {
   calculateSettlement,
   SettlementMemberInput,
   SettlementExpenseInput,
-} from './settlement-engine';
+} from '../src/services/settlement-engine';
 
-describe('Phase 9: Settlement Engine — Unit Tests', () => {
+describe('settlement engine', () => {
   // -------------------------------------------------------------
   // 1. Equal Split Across Member Counts (2 to 8 members)
   // -------------------------------------------------------------
@@ -262,7 +262,7 @@ describe('Phase 9: Settlement Engine — Unit Tests', () => {
       expect(newMember.rentSharePaise).toBe(1000000);
     });
 
-    it('includes a departed roommate up to departure date for expenses and rent during active period', () => {
+    it("charges a roommate who left mid-month full rent but none of that month's expenses (PRD section 3)", () => {
       const members: SettlementMemberInput[] = [
         { userId: 'u1', name: 'Staying', joinedAt: '2026-01-01', status: 'active' },
         {
@@ -275,7 +275,7 @@ describe('Phase 9: Settlement Engine — Unit Tests', () => {
       ];
 
       const expenses: SettlementExpenseInput[] = [
-        // Occurred on Nov 5 (before departure) -> split with departed member
+        // Nov 5, before the departure. Still not shared: only month-end residents share expenses.
         {
           id: 'exp-early',
           name: 'Early Nov groceries',
@@ -308,8 +308,8 @@ describe('Phase 9: Settlement Engine — Unit Tests', () => {
 
       const departed = stmt.memberStatements.find((m) => m.userId === 'u2')!;
       expect(departed.status).toBe('departed');
-      // Departed member share only for the early expense (50,000 paise)
-      expect(departed.expenseSharePaise).toBe(50000);
+      expect(departed.rentSharePaise).toBe(1000000);
+      expect(departed.expenseSharePaise).toBe(0);
     });
   });
 
